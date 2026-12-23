@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(OreadesLimiter VERSION 0.1.0 LANGUAGES C CXX)
+project(OreadesLimiter VERSION 0.2.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -64,6 +64,10 @@ enable_testing()
 add_executable(engine_test tests/engine_test.cpp)
 target_link_libraries(engine_test PRIVATE limiter_engine)
 add_test(NAME engine_test COMMAND engine_test)
+
+# Not a test: prints distortion and aliasing figures.
+add_executable(distortion tests/distortion.cpp)
+target_link_libraries(distortion PRIVATE limiter_engine)
 
 juce_add_console_app(plugin_test PRODUCT_NAME "plugin_test")
 target_sources(plugin_test PRIVATE tests/plugin_test.cpp)

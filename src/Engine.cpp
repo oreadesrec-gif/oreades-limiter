@@ -171,6 +171,8 @@ void Engine::share (const float* x, const float* bands, float peak, float target
         y += (1.0f - release[(size_t) b].now) * part[b];
     }
     float need = y - aim;
+    if (need > -0.02f * aim)   // as high as the crest that set the reduction, or nearly
+        for (auto& r : release) r.keep();
     const float enough = need * 1.0e-3f;
 
     // Least-squares share: the smallest set of reductions that removes `need`.
@@ -282,7 +284,12 @@ Engine::Output Engine::process (float* left, float* right, int numSamples) noexc
                 peak = std::max ({ peak, next, stagePrev[(size_t) c] });
                 stagePrev[(size_t) c] = next;
             }
-            if (peak > ceil) wideRelease.now = std::max (wideRelease.now, 1.0f - target / peak);
+            if (peak > ceil)
+            {
+                const float need = 1.0f - target / peak;
+                if (need > wideRelease.now - 0.02f) wideRelease.keep();
+                wideRelease.now = std::max (wideRelease.now, need);
+            }
         }
         else stagePrev = {};
         const float wide = wideSmoother.process (wideRelease.now);

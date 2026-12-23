@@ -82,24 +82,31 @@ private:
 };
 
 /** Reduction with a programme-dependent return: isolated peaks recover fast,
-    sustained reduction recovers slowly. */
+    sustained reduction recovers slowly. The return waits a little more than
+    half a period of the lowest notes: without that wait the gain moves between
+    two crests of the same wave, which is distortion. */
 struct ReleaseState
 {
     float now = 0.0f, slow = 0.0f;
     float fastDecay = 0.999f, slowRise = 0.0001f, slowDecay = 0.9999f;
+    int hold = 0, waiting = 0;
 
     void prepare (double sampleRate, double fastSeconds)
     {
         fastDecay = (float) std::exp (-1.0 / (fastSeconds * sampleRate));
         slowRise  = (float) (1.0 - std::exp (-1.0 / (0.35 * sampleRate)));
         slowDecay = (float) std::exp (-1.0 / (1.1 * sampleRate));
+        hold = (int) std::lround (0.020 * sampleRate);
         reset();
     }
-    void reset() noexcept { now = slow = 0.0f; }
+    void reset() noexcept { now = slow = 0.0f; waiting = 0; }
+    /** The reduction in place is still needed. */
+    void keep() noexcept { waiting = hold; }
     void decay() noexcept
     {
         if (now <= 0.0f && slow <= 0.0f) return;
         slow = now > slow ? slow + (now - slow) * slowRise : slow * slowDecay;
+        if (waiting > 0) { --waiting; return; }
         now = std::max (now * fastDecay, 0.75f * slow);
         if (now < 1.0e-5f) now = slow = 0.0f;
     }

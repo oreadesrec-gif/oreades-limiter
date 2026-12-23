@@ -168,6 +168,20 @@ int main()
         check (drop[1][0] < -1.0 && drop[1][1] > 0.4 * drop[1][0], "at full, the bass that makes the peak takes the reduction");
     }
     {
+        std::printf ("\n-- bass distortion\n");
+        for (float sel : { 0.0f, 0.6f, 1.0f })
+        {
+            Stereo low;
+            for (int i = 0; i < n * 2; ++i) low[0].push_back ((float) (1.4 * ceiling * std::sin (2 * kPi * 40 * i / sr)));
+            low[1] = low[0];
+            Engine e; e.prepare (sr, 4096); e.setCeiling (ceiling); e.setSelectivity (sel);
+            auto r = run (e, low);
+            const double third = dB (toneLevel (r.out[0], 120, sr, n, (int) sr) / toneLevel (r.out[0], 40, sr, n, (int) sr));
+            std::printf ("      selectivity %.1f: third harmonic of 40 Hz at %.0f dB\n", sel, third);
+            check (third < -110.0, "3 dB of limiting on a held 40 Hz adds no audible harmonic");
+        }
+    }
+    {
         std::printf ("\n-- stereo, blocks, bad input\n");
         auto loud = ensemble (sr, 4, 1.4f);
         for (size_t i = 0; i < loud[0].size(); ++i) loud[1][i] = 0.25f * loud[0][i];

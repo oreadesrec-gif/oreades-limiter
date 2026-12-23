@@ -4,19 +4,22 @@
 
 namespace limiter
 {
-/** Highest absolute value of the reconstructed waveform between two samples. */
+/** Highest absolute value of the reconstructed waveform between two samples.
+    A parabola through the highest oversampled point and its neighbours gives the
+    crest itself: a reading that depends on where the points fall would make the
+    gain flutter on a steady note. */
 class TruePeak
 {
 public:
-    static constexpr int kTaps = 32, kHalf = kTaps / 2, kMaxPhases = 8;
+    static constexpr int kTaps = 32, kHalf = kTaps / 2, kLanes = 12;
 
     void prepare (double sampleRate)
     {
         phases = sampleRate < 50000.0 ? 8 : sampleRate < 100000.0 ? 4 : 2;
         const double pi = 3.14159265358979323846;
-        for (int p = 0; p < kMaxPhases; ++p)
+        for (int p = 0; p < kLanes; ++p)   // from one step before the interval to its end
         {
-            const double frac = p < phases ? (double) p / phases : 0.0;
+            const double frac = (double) (std::min (p, phases + 1) - 1) / phases;
             double sum = 0.0;
             double h[kTaps];
             for (int t = 0; t < kTaps; ++t)
@@ -33,18 +36,26 @@ public:
     }
 
     /** x points at the 32 samples around the interval; the interval is between x[kHalf - 1] and x[kHalf]. */
-    float between (const float* x) const noexcept
-    {
-        float acc[kMaxPhases] {};
-        for (int t = 0; t < kTaps; ++t)
-            for (int p = 0; p < kMaxPhases; ++p)
-                acc[p] += x[t] * coeff[t][p];
-        float peak = std::max (std::abs (x[kHalf - 1]), std::abs (x[kHalf]));
-        for (int p = 0; p < kMaxPhases; ++p) peak = std::max (peak, std::abs (acc[p]));
-        return peak;
-    }
+    float between (const float* x) const noexcept { return phases > 6 ? read<12> (x) : read<8> (x); }
 
 private:
+    template <int lanes>
+    float read (const float* x) const noexcept
+    {
+        float acc[lanes] {};
+        for (int t = 0; t < kTaps; ++t)
+            for (int p = 0; p < lanes; ++p)
+                acc[p] += x[t] * coeff[t][p];
+
+        int top = 1;
+        for (int p = 2; p <= phases; ++p) if (std::abs (acc[p]) > std::abs (acc[top])) top = p;
+        const float sign = acc[top] < 0.0f ? -1.0f : 1.0f;
+        const float a = sign * acc[top - 1], b = sign * acc[top], c = sign * acc[top + 1];
+        const float bend = a - 2.0f * b + c;
+        const float crest = b >= a && b >= c && bend < 0.0f ? b - (a - c) * (a - c) / (8.0f * bend) : b;
+        return std::max ({ crest, std::abs (x[kHalf - 1]), std::abs (x[kHalf]) });
+    }
+
     static double bessel (double x)
     {
         double sum = 1.0, term = 1.0;
@@ -53,6 +64,6 @@ private:
     }
 
     int phases = 8;
-    float coeff[kTaps][kMaxPhases] {};
+    float coeff[kTaps][kLanes] {};
 };
 }
