@@ -137,12 +137,15 @@ void SpectrumView::refresh()
 
     wideNow = toDb (processor.engine.takeWideReduction());
     wideShown = juce::jmax (wideNow, wideShown * 0.86f);
+    clipNow = toDb (processor.engine.takeClipReduction());
     mostSelective = 0.0f;
     for (int b = 0; b < limiter::Engine::kBands; ++b)
     {
-        const float d = toDb (processor.engine.takeBandReduction (b));
-        mostSelective = juce::jmax (mostSelective, d);
-        bands[(size_t) b] = juce::jmax (d, bands[(size_t) b] * 0.86f);
+        // In stereo the middle and the sides of a band lose the same.
+        const float m = toDb (processor.engine.takeBandReduction (b)), s = toDb (processor.engine.takeSideReduction (b));
+        mostSelective = juce::jmax (mostSelective, m, s);
+        bands[(size_t) b] = juce::jmax (m, bands[(size_t) b] * 0.86f);
+        sides[(size_t) b] = juce::jmax (s, sides[(size_t) b] * 0.86f);
     }
     repaint();
 }
@@ -196,28 +199,42 @@ void SpectrumView::paint (juce::Graphics& g)
 
     // what is taken from it, hanging from the top
     constexpr int nb = limiter::Engine::kBands;
-    const auto cutAt = [this] (int b) { return bands[(size_t) juce::jlimit (0, nb - 1, b)] + wideShown; };
+    const bool split = processor.state.getRawParameterValue ("midside")->load() > 0.5f;
+    const auto sideAt = [this] (int b) { return sides[(size_t) juce::jlimit (0, nb - 1, b)] + wideShown; };
+    const auto midAt = [this] (int b) { return bands[(size_t) juce::jlimit (0, nb - 1, b)] + wideShown; };
+    const auto cutAt = [&] (int b) { return juce::jmax (midAt (b), sideAt (b)); };
     float most = 0.0f; int where = 0;
     for (int b = 0; b < nb; ++b) if (cutAt (b) > most) { most = cutAt (b); where = b; }
 
     if (most > 0.02f)
     {
         const auto yFor = [h] (float db) { return h * juce::jmin (db, kCutRange) / kCutRange; };
-        juce::Path curve;
-        curve.startNewSubPath (0.0f, yFor (cutAt (0)));
-        float lastX = 0.0f, lastY = yFor (cutAt (0));
-        for (int b = 0; b <= nb; ++b)
+        const auto trace = [&] (auto&& at)
         {
-            const float x = b == nb ? w : xFor (processor.engine.bandCentre (b)), y = yFor (cutAt (b)), mid = 0.5f * (x + lastX);
-            curve.cubicTo (mid, lastY, mid, y, x, y);
-            lastX = x; lastY = y;
-        }
+            juce::Path curve;
+            curve.startNewSubPath (0.0f, yFor (at (0)));
+            float lastX = 0.0f, lastY = yFor (at (0));
+            for (int b = 0; b <= nb; ++b)
+            {
+                const float x = b == nb ? w : xFor (processor.engine.bandCentre (b)), y = yFor (at (b)), mid = 0.5f * (x + lastX);
+                curve.cubicTo (mid, lastY, mid, y, x, y);
+                lastX = x; lastY = y;
+            }
+            return curve;
+        };
+        // In mid/side: the middle filled, the sides as a line of their own.
+        const auto curve = split ? trace (midAt) : trace (cutAt);
         auto fill = curve;
         fill.lineTo (w, 0); fill.lineTo (0, 0); fill.closeSubPath();
         g.setColour (cut.withAlpha (0.24f));
         g.fillPath (fill);
         g.setColour (cut);
         g.strokePath (curve, juce::PathStrokeType (2.0f));
+        if (split)
+        {
+            g.setColour (text.withAlpha (0.85f));
+            g.strokePath (trace (sideAt), juce::PathStrokeType (1.5f));
+        }
         if (wideShown > 0.02f)
         {
             const float y = yFor (wideShown);
@@ -231,20 +248,31 @@ void SpectrumView::paint (juce::Graphics& g)
             const bool local = most - wideShown > 0.1f;
             juce::String label = number (-most) + " dB";
             if (local) label << "  " << (hz < 1000.0f ? juce::String (juce::roundToInt (hz / 10.0f) * 10) + " Hz" : number (hz / 1000.0f) + " kHz");
-            const float x = juce::jlimit (6.0f, w - 150.0f, local ? xFor (hz) - 60.0f : w * 0.5f - 60.0f);
+            if (local && split) label << (sideAt (where) > midAt (where) ? "  Side" : "  Mid");
+            const float x = juce::jlimit (6.0f, w - 190.0f, local ? xFor (hz) - 80.0f : w * 0.5f - 80.0f);
             g.setColour (text);
             g.setFont (font (14.0f, 600));
-            g.drawText (label, juce::Rectangle<float> (x, juce::jmin (yFor (most) + 7.0f, h - 24.0f), 140, 18), juce::Justification::centred);
+            g.drawText (label, juce::Rectangle<float> (x, juce::jmin (yFor (most) + 7.0f, h - 24.0f), 180, 18), juce::Justification::centred);
         }
+    }
+    if (split)
+    {
+        g.setFont (font (11.5f, 500));
+        auto legend = juce::Rectangle<float> (10.0f, h - 20.0f, 200.0f, 15.0f);
+        g.setColour (cut);
+        g.drawText ("Mid", legend.removeFromLeft (34.0f), juce::Justification::centredLeft);
+        g.setColour (text.withAlpha (0.85f));
+        g.drawText ("Side", legend, juce::Justification::centredLeft);
     }
     g.restoreState();
 }
 
 //==============================================================================
-void HistoryView::add (float s, float w)
+void HistoryView::add (float s, float w, float c)
 {
     selective[(size_t) pos] = s;
     wide[(size_t) pos] = w;
+    clip[(size_t) pos] = c;
     pos = (pos + 1) % kPoints;
     repaint();
 }
@@ -270,12 +298,15 @@ void HistoryView::paint (juce::Graphics& g)
     };
     draw (selective, cut);
     draw (wide, ui::wide);
+    draw (clip, clipped);
     g.setFont (font (11.5f, 500));
     auto legend = getLocalBounds().reduced (10, 5).removeFromBottom (15);
     g.setColour (cut);
     g.drawText (fr ("Fréquences ciblées"), legend.removeFromLeft (118), juce::Justification::centredLeft);
     g.setColour (ui::wide);
-    g.drawText ("Large bande", legend.removeFromLeft (90), juce::Justification::centredLeft);
+    g.drawText ("Large bande", legend.removeFromLeft (84), juce::Justification::centredLeft);
+    g.setColour (clipped);
+    g.drawText (fr ("Écrêtage"), legend.removeFromLeft (70), juce::Justification::centredLeft);
     g.setColour (dim);
     g.drawText ("12 s", legend, juce::Justification::centredRight);
 }
@@ -413,9 +444,16 @@ LimiterEditor::LimiterEditor (LimiterProcessor& p)
     addAndMakeVisible (equal);
     listen.onChange = [this] { repaint(); };
 
-    const char* ids[] { "gain", "ceiling", "selectivity" };
-    const char* names[] { "Gain", "Plafond", "Sélectivité" };
-    const char* hints[] { "Pousse vers le plafond", "Crête vraie maximale", "0 : large bande, 100 : ciblé" };
+    midSide.setButtonText ("Mid/Side");
+    midSide.setTooltip (fr ("Le centre et les côtés de chaque bande perdent chacun leur part de la crête, au lieu de baisser ensemble. Une crête faite par le centre laisse les côtés intacts. Sans effet à 0 % de sélectivité."));
+    midSideLink = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (processor.state, "midside", midSide);
+    midSide.onStateChange = [this] { spectrum.repaint(); };
+    addAndMakeVisible (midSide);
+
+    const char* ids[] { "gain", "clip", "ceiling", "selectivity" };
+    const char* names[] { "Gain", "Écrêtage", "Plafond", "Sélectivité" };
+    const char* hints[] { "Pousse vers le plafond", "Au plus, par crête", "Crête vraie maximale", "Large bande ou ciblé" };
+    const char* tips[] { "", "Rabote le sommet de chaque crête avant le limiteur, de cette profondeur au plus et jamais sous le plafond. Le limiteur prend le reste. À 0 dB, rien n'est écrêté.", "", "" };
     for (size_t i = 0; i < knobs.size(); ++i)
     {
         auto& k = knobs[i];
@@ -423,6 +461,7 @@ LimiterEditor::LimiterEditor (LimiterProcessor& p)
         k.slider.setTextBoxStyle (juce::Slider::TextBoxRight, false, 110, 34);
         k.slider.setWantsKeyboardFocus (true);
         k.slider.setTitle (fr (names[i]));
+        k.slider.setTooltip (fr (tips[i]));
         k.slider.setLookAndFeel (&look);
         k.link = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (processor.state, ids[i], k.slider);
         k.name.setText (fr (names[i]), juce::dontSendNotification);
@@ -442,8 +481,8 @@ LimiterEditor::LimiterEditor (LimiterProcessor& p)
     }
 
     setResizable (true, true);
-    setResizeLimits (820, 540, 1800, 1200);
-    setSize (1000, 640);
+    setResizeLimits (960, 540, 1800, 1200);
+    setSize (1080, 640);
     startTimerHz (30);
 }
 
@@ -457,7 +496,7 @@ LimiterEditor::~LimiterEditor()
 void LimiterEditor::refresh()
 {
     spectrum.refresh();
-    history.add (spectrum.selectiveDb(), spectrum.wideDb());
+    history.add (spectrum.selectiveDb(), spectrum.wideDb(), spectrum.clipDb());
     meters.refresh();
 }
 
@@ -475,11 +514,12 @@ void LimiterEditor::resized()
     auto r = getLocalBounds().reduced (22, 0);
     auto head = r.removeFromTop (60);
     equal.setBounds (head.removeFromRight (140).withSizeKeepingCentre (140, 28));
+    midSide.setBounds (head.removeFromRight (118).withSizeKeepingCentre (118, 28));
     listen.setBounds (getLocalBounds().removeFromTop (60).withSizeKeepingCentre (270, 34));
 
     auto foot = r.removeFromBottom (124);
     r.removeFromBottom (4);
-    const int column = foot.getWidth() / 3;
+    const int column = foot.getWidth() / (int) knobs.size();
     for (auto& k : knobs)
     {
         auto cell = foot.removeFromLeft (column).withSizeKeepingCentre (column, 88);

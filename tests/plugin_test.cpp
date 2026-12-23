@@ -45,7 +45,7 @@ int main (int argc, char** argv)
     }
 
     auto set = [&] (const char* id, float v) { auto* q = p.state.getParameter (id); q->setValueNotifyingHost (q->convertTo0to1 (v)); };
-    set ("gain", 4.0f); set ("ceiling", -1.0f); set ("selectivity", 70.0f);
+    set ("gain", 4.0f); set ("ceiling", -1.0f); set ("selectivity", 70.0f); set ("clip", 1.5f); set ("midside", 1.0f);
     check (p.state.getParameter ("ceiling")->getCurrentValueAsText() == "-1,0 dB", "values read in French");
     check (std::abs (p.state.getParameter ("ceiling")->getValueForText ("-0,3 dB") - 0.95f) < 1.0e-4f, "a value typed with a comma is understood");
 
@@ -84,7 +84,8 @@ int main (int argc, char** argv)
     p.getStateInformation (saved);
     LimiterProcessor q;
     q.setStateInformation (saved.getData(), (int) saved.getSize());
-    check (std::abs (q.state.getRawParameterValue ("gain")->load() - 4.0f) < 0.01f && q.listen == LimiterProcessor::master,
+    check (std::abs (q.state.getRawParameterValue ("gain")->load() - 4.0f) < 0.01f && q.listen == LimiterProcessor::master
+           && std::abs (q.state.getRawParameterValue ("clip")->load() - 1.5f) < 0.01f && q.state.getRawParameterValue ("midside")->load() > 0.5f,
            "settings are saved, the listening choice is not");
 
     base.reset();

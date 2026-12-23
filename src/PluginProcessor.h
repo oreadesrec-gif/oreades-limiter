@@ -45,7 +45,7 @@ public:
     std::atomic<bool> equalLevel { false };
 
 private:
-    std::atomic<float> *gain, *ceiling, *selectivity, *bypass;
+    std::atomic<float> *gain, *ceiling, *selectivity, *clip, *midSide, *bypass;
     limiter::TruePeak meter;
     std::vector<float> meterTail[2];
     int lastMeterBlock = 0;

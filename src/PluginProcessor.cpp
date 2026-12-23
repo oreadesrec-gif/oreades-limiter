@@ -24,6 +24,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout makeParameters()
     layout.add (std::make_unique<Float> (juce::ParameterID { "gain", 1 }, "Gain", juce::NormalisableRange<float> (0.0f, 18.0f, 0.1f), 0.0f, dB));
     layout.add (std::make_unique<Float> (juce::ParameterID { "ceiling", 1 }, "Plafond", juce::NormalisableRange<float> (-6.0f, 0.0f, 0.1f), -1.0f, dB));
     layout.add (std::make_unique<Float> (juce::ParameterID { "selectivity", 1 }, juce::String::fromUTF8 ("Sélectivité"), juce::NormalisableRange<float> (0.0f, 100.0f, 1.0f), 60.0f, percent));
+    layout.add (std::make_unique<Float> (juce::ParameterID { "clip", 1 }, juce::String::fromUTF8 ("Écrêtage"), juce::NormalisableRange<float> (0.0f, 6.0f, 0.1f), 0.0f, dB));
+    layout.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { "midside", 1 }, "Mid/Side", false));
     layout.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { "bypass", 1 }, "Bypass", false));
     return layout;
 }
@@ -34,7 +36,8 @@ LimiterProcessor::LimiterProcessor()
                                        .withOutput ("Output", juce::AudioChannelSet::stereo())),
       state (*this, nullptr, "OreadesLimiter", makeParameters()),
       gain (state.getRawParameterValue ("gain")), ceiling (state.getRawParameterValue ("ceiling")),
-      selectivity (state.getRawParameterValue ("selectivity")), bypass (state.getRawParameterValue ("bypass"))
+      selectivity (state.getRawParameterValue ("selectivity")), clip (state.getRawParameterValue ("clip")),
+      midSide (state.getRawParameterValue ("midside")), bypass (state.getRawParameterValue ("bypass"))
 {
 }
 
@@ -48,6 +51,7 @@ void LimiterProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
     const int size = juce::jmax (64, samplesPerBlock);
     engine.setGain (juce::Decibels::decibelsToGain (gain->load()));
+    engine.setClip (juce::Decibels::decibelsToGain (-clip->load()));
     engine.prepare (sampleRate, size);
     loudness.prepare (sampleRate);
     meter.prepare (sampleRate);
@@ -67,6 +71,8 @@ void LimiterProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     engine.setGain (driven);
     engine.setCeiling (juce::Decibels::decibelsToGain (ceiling->load()));
     engine.setSelectivity (selectivity->load() * 0.01f);
+    engine.setClip (juce::Decibels::decibelsToGain (-clip->load()));
+    engine.setMidSide (midSide->load() > 0.5f);
 
     const bool offline = isNonRealtime();
     const bool off = bypass->load() > 0.5f;

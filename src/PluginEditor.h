@@ -24,6 +24,7 @@ public:
     /** Reductions in dB, positive. */
     float selectiveDb() const { return mostSelective; }
     float wideDb() const      { return wideNow; }
+    float clipDb() const      { return clipNow; }
 
 private:
     float xFor (float hz) const;
@@ -32,8 +33,8 @@ private:
     limiter::Fft fft { kSize };
     std::vector<float> history = std::vector<float> (kSize), re, im, window;
     std::array<float, kPoints> level;
-    std::array<float, limiter::Engine::kBands> bands {};
-    float wideShown = 0.0f, wideNow = 0.0f, mostSelective = 0.0f;
+    std::array<float, limiter::Engine::kBands> bands {}, sides {};
+    float wideShown = 0.0f, wideNow = 0.0f, mostSelective = 0.0f, clipNow = 0.0f;
     int writePos = 0;
 };
 
@@ -41,11 +42,11 @@ private:
 class HistoryView : public juce::Component
 {
 public:
-    void add (float selectiveDb, float wideDb);
+    void add (float selectiveDb, float wideDb, float clipDb);
     void paint (juce::Graphics&) override;
 private:
     static constexpr int kPoints = 360;
-    std::array<float, kPoints> selective {}, wide {};
+    std::array<float, kPoints> selective {}, wide {}, clip {};
     int pos = 0;
 };
 
@@ -102,8 +103,9 @@ private:
     HistoryView history;
     MeterView meters;
     ListenSwitch listen;
-    juce::ToggleButton equal;
-    std::array<Knob, 3> knobs;
+    juce::ToggleButton equal, midSide;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> midSideLink;
+    std::array<Knob, 4> knobs;
     juce::TooltipWindow tooltips { this, 600 };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (LimiterEditor)

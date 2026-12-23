@@ -36,26 +36,28 @@ void Engine::prepare (double sampleRate, int maxBlock)
     specIm = workRe = workIm = specRe;
 
     truePeak.prepare (sampleRate);
+    clipper.prepare (sampleRate);
     designBands();
 
-    for (int b = 0; b < kBands; ++b)
+    for (int j = 0; j < kParts; ++j)
     {
-        const double hz = centres[(size_t) b];
+        const double hz = centres[(size_t) (j % kBands)];
         const int hold = (int) std::lround (std::clamp (2.5 / hz, 0.0025, 0.014) * sampleRate);
-        smoother[(size_t) b].prepare (hold, look - (hold - 1));
-        release[(size_t) b].prepare (sampleRate, std::clamp (12.0 / hz, 0.06, 0.18));
+        smoother[(size_t) j].prepare (hold, look - (hold - 1));
+        release[(size_t) j].prepare (sampleRate, std::clamp (12.0 / hz, 0.06, 0.18));
     }
     wideSmoother.prepare (stageHold, 0);
     wideRelease.prepare (sampleRate, 0.09);
 
     const int stageDelay = TruePeak::kHalf + wideSmoother.delay();
-    totalLatency = bankDelay + look + stageDelay;
+    totalLatency = clipper.delay() + bankDelay + look + stageDelay;
 
     ringSize = std::max (fftSize, totalLatency) + TruePeak::kTaps + 8;
     stageSize = stageDelay + TruePeak::kTaps + 8;
     for (int c = 0; c < 2; ++c)
     {
         dry[(size_t) c].prepare (ringSize);
+        pre[(size_t) c].prepare (ringSize);
         wet[(size_t) c].prepare (ringSize);
         stage[(size_t) c].prepare (stageSize);
         outOriginal[c].assign ((size_t) std::max (1, maxBlock), 0.0f);
@@ -69,7 +71,8 @@ void Engine::prepare (double sampleRate, int maxBlock)
 
 void Engine::reset() noexcept
 {
-    for (int c = 0; c < 2; ++c) { dry[(size_t) c].clear(); wet[(size_t) c].clear(); stage[(size_t) c].clear(); }
+    for (int c = 0; c < 2; ++c) { dry[(size_t) c].clear(); pre[(size_t) c].clear(); wet[(size_t) c].clear(); stage[(size_t) c].clear(); }
+    clipper.reset();
     std::fill (bandBlock.begin(), bandBlock.end(), 0.0f);
     std::fill (nextBlock.begin(), nextBlock.end(), 0.0f);
     std::fill (bandRing.begin(), bandRing.end(), 0.0f);
@@ -82,6 +85,7 @@ void Engine::reset() noexcept
     stagePrev = bankPrev = {};
     loudAge = stageLoudAge = 1 << 30;
     gain = gainTarget;
+    clip = clipTarget;
 }
 
 /** Bands two ERB wide, crossfaded, adding up to one. The responses are real and
@@ -154,21 +158,41 @@ void Engine::startBlock() noexcept
 
 /** Adds to the current reductions what brings this channel's peak down. The
     selectivity setting decides how much of the excess the bands take; the
-    wideband stage does the rest. */
-void Engine::share (const float* x, const float* bands, float peak, float target) noexcept
+    wideband stage does the rest.
+
+    Every band is two parts, its middle and its sides: this channel is their sum,
+    the other one their difference. In stereo the two parts of a band move
+    together, so the image stays where it is. In mid/side each part takes its own
+    share: a peak made by the middle leaves the sides alone. */
+void Engine::share (int channel, float value, const float* bands, float peak, float target) noexcept
 {
-    const float sample = std::abs (x[0]);
+    const float sample = std::abs (value);
     if (sample < 1.0e-6f) return;
-    const float sign = x[0] < 0.0f ? -1.0f : 1.0f;
+    const float sign = value < 0.0f ? -1.0f : 1.0f;
     const float ratio = std::min (peak / sample, 2.0f);
     const float amount = selectivity.load (std::memory_order_relaxed);
     const float aim = (target + (1.0f - amount) * (peak - target)) / ratio;
+    const bool separate = midSide.load (std::memory_order_relaxed);
+    const int count = separate ? kParts : kBands;
 
-    float part[kBands], y = 0.0f;
+    const float* own = bands + channel * kBands;
+    const float* other = bands + (1 - channel) * kBands;
+    float part[kParts], room[kParts], y = 0.0f;
     for (int b = 0; b < kBands; ++b)
     {
-        part[b] = sign * bands[b];
-        y += (1.0f - release[(size_t) b].now) * part[b];
+        const float mid = 0.5f * sign * (own[b] + other[b]), side = 0.5f * sign * (own[b] - other[b]);
+        const float midNow = release[(size_t) b].now, sideNow = release[(size_t) (kBands + b)].now;
+        y += (1.0f - midNow) * mid + (1.0f - sideNow) * side;
+        if (separate)
+        {
+            part[b] = mid;           room[b] = kMaxSelective - midNow;
+            part[kBands + b] = side; room[kBands + b] = kMaxSelective - sideNow;
+        }
+        else
+        {
+            part[b] = sign * own[b];
+            room[b] = kMaxSelective - std::max (midNow, sideNow);
+        }
     }
     float need = y - aim;
     if (need > -0.02f * aim)   // as high as the crest that set the reduction, or nearly
@@ -176,31 +200,33 @@ void Engine::share (const float* x, const float* bands, float peak, float target
     const float enough = need * 1.0e-3f;
 
     // Least-squares share: the smallest set of reductions that removes `need`.
-    // Bands that reach their limit pass the rest on.
+    // Parts that reach their limit pass the rest on.
     for (int pass = 0; pass < 3 && need > enough; ++pass)
     {
-        float want[kBands], soft[kBands], power = 0.0f, given = 0.0f;
-        for (int b = 0; b < kBands; ++b)
+        float want[kParts], soft[kParts], power = 0.0f, given = 0.0f;
+        for (int j = 0; j < count; ++j)
         {
-            want[b] = part[b] > 0.0f && release[(size_t) b].now < kMaxSelective ? part[b] : 0.0f;
-            power += want[b] * part[b];
+            want[j] = part[j] > 0.0f && room[j] > 0.0f ? part[j] : 0.0f;
+            power += want[j] * part[j];
         }
         if (power < 1.0e-12f) break;
         // Spread a little on the neighbours, to keep the curve soft.
-        for (int b = 0; b < kBands; ++b)
+        for (int j = 0; j < count; ++j)
         {
-            soft[b] = 0.6f * want[b] + 0.2f * (want[std::max (0, b - 1)] + want[std::min (kBands - 1, b + 1)]);
-            given += soft[b] * part[b];
+            const int first = j < kBands ? 0 : kBands, last = first + kBands - 1;
+            soft[j] = 0.6f * want[j] + 0.2f * (want[std::max (first, j - 1)] + want[std::min (last, j + 1)]);
+            given += soft[j] * part[j];
         }
         const bool useSoft = given > 0.4f * power;
         const float scale = need / (useSoft ? given : power);
-        for (int b = 0; b < kBands; ++b)
+        for (int j = 0; j < count; ++j)
         {
-            auto& now = release[(size_t) b].now;
-            const float d = std::min (kMaxSelective - now, scale * (useSoft ? soft[b] : want[b]));
+            const float d = std::min (room[j], scale * (useSoft ? soft[j] : want[j]));
             if (d <= 0.0f) continue;
-            now += d;
-            need -= d * part[b];
+            room[j] -= d;
+            need -= d * part[j];
+            release[(size_t) j].now += d;
+            if (! separate) release[(size_t) (kBands + j)].now += d;
         }
     }
 }
@@ -213,19 +239,26 @@ Engine::Output Engine::process (float* left, float* right, int numSamples) noexc
     const float quiet = ceil * kQuietRatio;
     const float goal = gainTarget.load (std::memory_order_relaxed);
     const float gainStep = (goal - gain) / (float) std::max (1, numSamples);
+    const float clipGoal = clipTarget.load (std::memory_order_relaxed);
+    const float clipStep = (clipGoal - clip) / (float) std::max (1, numSamples);
     const int stageDelay = TruePeak::kHalf + wideSmoother.delay();
 
     for (int i = 0; i < numSamples; ++i)
     {
         gain = i == numSamples - 1 ? goal : gain + gainStep;
+        clip = i == numSamples - 1 ? clipGoal : clip + clipStep;
         if (++pos >= ringSize) pos = 0;
+        float driven[2];
         for (int c = 0; c < 2; ++c)
         {
             float v = io[c][i];
             if (! (std::abs (v) < 1.0e6f)) v = 0.0f;   // NaN, infinity
             dry[(size_t) c].write (pos, v);
-            wet[(size_t) c].write (pos, v * gain);
+            driven[c] = v * gain;
+            pre[(size_t) c].write (pos, driven[c]);
         }
+        clipper.process (driven[0], driven[1], clip, target);   // out: clipper.delay() late
+        for (int c = 0; c < 2; ++c) wet[(size_t) c].write (pos, driven[c]);
 
         // --- bands: which ones make this peak?
         const float* bands = bandBlock.data() + (size_t) (blockPos * 2 * kBands);
@@ -233,40 +266,41 @@ Engine::Output Engine::process (float* left, float* right, int numSamples) noexc
 
         for (int c = 0; c < 2; ++c)   // TruePeak::kHalf samples ahead of the instant being judged
             if (std::abs (*wet[(size_t) c].at (pos, bankDelay - TruePeak::kHalf)) > quiet) loudAge = 0;
-        if (++loudAge <= TruePeak::kTaps + 2)
+        loudAge = std::min (loudAge, 1 << 29) + 1;
+        if (loudAge <= TruePeak::kTaps + 2)
         {
             for (int c = 0; c < 2; ++c)
             {
-                const float* x = wet[(size_t) c].at (pos, bankDelay);
                 const float next = truePeak.between (wet[(size_t) c].at (pos, bankDelay + TruePeak::kHalf - 1));
                 const float peak = std::max (next, bankPrev[(size_t) c]);
                 bankPrev[(size_t) c] = next;
-                if (peak > ceil) share (x, bands + c * kBands, peak, target);
+                if (peak > ceil) share (c, *wet[(size_t) c].at (pos, bankDelay), bands, peak, target);
             }
         }
         else bankPrev = {};
 
         bool busy = false;
-        for (int b = 0; b < kBands; ++b)
+        for (int j = 0; j < kParts; ++j)
         {
-            const float d = smoother[(size_t) b].process (release[(size_t) b].now);
-            reduction[(size_t) b] = d;
-            if (d > 0.0f) { busy = true; raise (bandMeter[(size_t) b], d); }
+            const float d = smoother[(size_t) j].process (release[(size_t) j].now);
+            reduction[(size_t) j] = d;
+            if (d > 0.0f) { busy = true; raise (bandMeter[(size_t) j], d); }
         }
 
         float* slot = bandRing.data() + (size_t) (bandRingPos * 2 * kBands);
         const float ages[2] = { *wet[0].at (pos, bankDelay + look), *wet[1].at (pos, bankDelay + look) };
         if (++stagePos >= stageSize) stagePos = 0;
+        float removedMid = 0.0f, removedSide = 0.0f;
+        if (busy)
+            for (int b = 0; b < kBands; ++b)
+            {
+                const float l = slot[b], r = slot[kBands + b];
+                removedMid  += reduction[(size_t) b] * (0.5f * (l + r));
+                removedSide += reduction[(size_t) (kBands + b)] * (0.5f * (l - r));
+            }
         for (int c = 0; c < 2; ++c)
         {
-            float v = ages[c];
-            if (busy)
-            {
-                const float* delayed = slot + c * kBands;
-                float removed = 0.0f;
-                for (int b = 0; b < kBands; ++b) removed += reduction[(size_t) b] * delayed[b];
-                v -= removed;
-            }
+            const float v = busy ? ages[c] - (c == 0 ? removedMid + removedSide : removedMid - removedSide) : ages[c];
             stage[(size_t) c].write (stagePos, v);
             if (std::abs (v) > quiet) stageLoudAge = 0;
         }
@@ -275,7 +309,8 @@ Engine::Output Engine::process (float* left, float* right, int numSamples) noexc
 
         // --- wideband true-peak stage
         wideRelease.decay();
-        if (++stageLoudAge <= TruePeak::kTaps + 2)
+        stageLoudAge = std::min (stageLoudAge, 1 << 29) + 1;
+        if (stageLoudAge <= TruePeak::kTaps + 2)
         {
             float peak = 0.0f;
             for (int c = 0; c < 2; ++c)
@@ -301,7 +336,7 @@ Engine::Output Engine::process (float* left, float* right, int numSamples) noexc
             if (wide > 0.0f) v *= 1.0f - wide;
             io[c][i] = std::clamp (v, -ceil, ceil);
             outOriginal[c][(size_t) i] = *dry[(size_t) c].at (pos, totalLatency);
-            outDriven[c][(size_t) i]   = *wet[(size_t) c].at (pos, totalLatency);
+            outDriven[c][(size_t) i]   = *pre[(size_t) c].at (pos, totalLatency);
         }
 
         ++blockPos;

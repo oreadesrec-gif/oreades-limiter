@@ -47,10 +47,10 @@ static double around (std::vector<double>& p, int bin, bool erase)
 static double dB (double r) { return 10 * std::log10 (std::max (r, 1e-20)); }
 
 struct Tone { double hz, amp; };
-static std::vector<double> render (double sr, const std::vector<Tone>& tones, float sel)
+static std::vector<double> render (double sr, const std::vector<Tone>& tones, float sel, float clip = 1.0f)
 {
     Engine e; e.prepare (sr, 1024);
-    e.setCeiling (std::pow (10.0f, -0.05f)); e.setSelectivity (sel);
+    e.setCeiling (std::pow (10.0f, -0.05f)); e.setSelectivity (sel); e.setClip (clip);
     const int n = (int) (6 * sr) + kSize;
     std::vector<float> l ((size_t) n), r;
     for (int i = 0; i < n; ++i) { double v = 0; for (auto& t : tones) v += t.amp * std::sin (2 * kPi * t.hz * i / sr); l[(size_t) i] = (float) v; }
@@ -87,6 +87,31 @@ int main()
                     std::printf ("+%.0f dB  sel %3.0f %%  %6.0f Hz   %7.1f %7.1f | %7.1f | %7.1f\n", over, sel * 100, want, dB (low / f), dB (high / f), dB (alias / f), dB (rest / f));
                 }
     }
+    // The clipper distorts on purpose: its harmonics are the price of the level.
+    // What must stay out is their folding back under 20 kHz.
+    for (double sr : { 44100.0, 96000.0 })
+    {
+        std::printf ("\n%.0f Hz, single tone 3 dB over, taken whole by the clipper   THD dB (<=20 kHz) | aliasing dB (<=20 kHz)\n", sr);
+        for (double want : { 100.0, 1000.0, 3000.0, 6000.0, 14000.0 })
+        {
+            int bin = (int) std::lround (want * kSize / sr) | 1;
+            auto p = spectrum (render (sr, { { bin * sr / kSize, ceiling * std::pow (10, 3.0 / 20) } }, 0.6f, 0.5f));
+            const double f = around (p, bin, true); around (p, 0, true);
+            double low = 0, alias = 0;
+            std::set<int> seen { bin };
+            const int edge = (int) (20000.0 * kSize / sr);
+            for (int k = 2; k <= 400; ++k)
+            {
+                const long long raw = (long long) k * bin;
+                int at = (int) (raw % kSize); if (at > kSize / 2) at = kSize - at;
+                if (! seen.insert (at).second) continue;
+                const double e = around (p, at, true);
+                if (raw <= kSize / 2) { if (at <= edge) low += e; } else if (at <= edge) alias += e;
+            }
+            std::printf ("%6.0f Hz   %7.1f | %7.1f\n", want, dB (low / f), dB (alias / f));
+        }
+    }
+
     std::printf ("\n44100 Hz, two tones, +3 dB: everything that is not the tones\n");
     for (auto t : { std::array<double, 3> { 60, 7000, 0.25 }, { 440, 660, 1.0 }, { 13000, 14000, 1.0 }, { 100, 1000, 1.0 } })
         for (float sel : { 0.0f, 0.6f, 1.0f })

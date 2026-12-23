@@ -234,6 +234,103 @@ int main()
         check (tp <= -1.0 + 0.1, "dense noise stays within 0.1 dB of the ceiling");
     }
     {
+        std::printf ("\n-- clipper\n");
+        const float keep3 = std::pow (10.0f, -3.0f / 20.0f);
+        {
+            Engine e; e.prepare (sr, 4096); e.setCeiling (ceiling); e.setClip (keep3);
+            auto calm = ensemble (sr, 4, 0.88f * ceiling);
+            auto r = run (e, calm);
+            bool same = true;
+            for (int c = 0; c < 2; ++c)
+                for (size_t i = (size_t) e.latency(); i < calm[0].size(); ++i) same &= r.out[c][i] == calm[c][i - (size_t) e.latency()];
+            check (same && e.takeClipReduction() == 0.0f, "switched on with nothing above the ceiling: output is the input, bit for bit");
+        }
+        for (float over : { 3.0f, 9.0f })
+        {
+            auto loud = ensemble (sr, 6, ceiling * std::pow (10.0f, over / 20.0f));
+            double limited[2];
+            float depth = 0;
+            for (int on = 0; on < 2; ++on)
+            {
+                Engine e; e.prepare (sr, 4096); e.setCeiling (ceiling); e.setSelectivity (0.6f); e.setClip (on ? keep3 : 1.0f);
+                auto q = run (e, loud);
+                depth = e.takeClipReduction();
+                float most = 0; for (float b : q.band) most = std::max (most, b);
+                limited[on] = dB (1 - most) + dB (1 - q.wide);
+                const double tp = std::max (truePeak (q.out[0]), truePeak (q.out[1]));
+                if (on)
+                {
+                    std::printf ("      +%.0f dB, clip up to 3 dB: true peak %.3f dBTP, clipped %.2f dB, limiter %.1f dB instead of %.1f dB\n",
+                                 over, dB (tp), -dB (1 - depth), limited[1], limited[0]);
+                    check (dB (tp) <= -1.0 + 0.02, "true peak under the ceiling");
+                }
+            }
+            check (-dB (1 - depth) < 3.15 && limited[1] > limited[0] + 1.0, "the clipper takes its depth and no more, and the limiter has less to do");
+        }
+        {
+            // One crest 1 dB over the ceiling: within the depth, so the clipper takes it whole.
+            Stereo burst;
+            for (int i = 0; i < n; ++i)
+            {
+                const double t = (i - n / 2) / sr, env = 0.2 + 0.8 * std::exp (-t * t / (2 * 0.004 * 0.004));
+                burst[0].push_back ((float) (ceiling * std::pow (10.0, 1.0 / 20.0) * env * std::cos (2 * kPi * 500 * t)));
+            }
+            burst[1] = burst[0];
+            Engine e; e.prepare (sr, 4096); e.setCeiling (ceiling); e.setClip (keep3);
+            auto q = run (e, burst);
+            float most = 0; for (float b : q.band) most = std::max (most, b);
+            const double left = dB (1 - most) + dB (1 - q.wide);
+            std::printf ("      a crest 1 dB over, clip up to 3 dB: clipped %.2f dB, limiter %.2f dB\n", -dB (1 - e.takeClipReduction()), left);
+            check (left > -0.35, "a crest within the depth is clipped whole, the limiter barely moves");
+            bool back = true;
+            for (size_t i = burst[0].size() - 20000; i < burst[0].size(); ++i) back &= q.out[0][i] == burst[0][i - (size_t) e.latency()];
+            check (back, "after the crest, the output returns to the exact input");
+        }
+    }
+    {
+        std::printf ("\n-- mid/side\n");
+        // A loud centre and a quiet tone on the sides, in the same band.
+        Stereo wide;
+        for (int i = 0; i < n; ++i)
+        {
+            const double mid = 1.3 * std::sin (2 * kPi * 80 * i / sr), side = 0.12 * std::sin (2 * kPi * 84 * i / sr);
+            wide[0].push_back ((float) (mid + side)); wide[1].push_back ((float) (mid - side));
+        }
+        double sideDrop[2], midDrop[2];
+        for (int ms = 0; ms < 2; ++ms)
+        {
+            Engine e; e.prepare (sr, 4096); e.setCeiling (ceiling); e.setSelectivity (1.0f); e.setMidSide (ms == 1);
+            auto r = run (e, wide);
+            std::vector<float> m, s;
+            for (size_t i = 0; i < r.out[0].size(); ++i) { m.push_back (0.5f * (r.out[0][i] + r.out[1][i])); s.push_back (0.5f * (r.out[0][i] - r.out[1][i])); }
+            midDrop[ms] = dB (toneLevel (m, 80, sr, n / 2, (int) sr) / 1.3);
+            sideDrop[ms] = dB (toneLevel (s, 84, sr, n / 2, (int) sr) / 0.12);
+            const double tp = std::max (truePeak (r.out[0]), truePeak (r.out[1]));
+            std::printf ("      %s: centre %.2f dB, sides %.2f dB, true peak %.3f dBTP\n", ms ? "mid/side" : "stereo  ", midDrop[ms], sideDrop[ms], dB (tp));
+            check (dB (tp) <= -1.0 + 0.02, "true peak under the ceiling");
+        }
+        check (std::abs (sideDrop[0] - midDrop[0]) < 0.3, "in stereo, the sides follow the centre");
+        check (midDrop[1] < -1.0 && sideDrop[1] > 0.25 * midDrop[1], "in mid/side, a peak made by the centre leaves the sides nearly alone");
+
+        auto loud = ensemble (sr, 4, 1.6f);
+        Engine a; a.prepare (sr, 4096); a.setCeiling (ceiling); a.setMidSide (true); a.setClip (0.8f);
+        auto r = run (a, loud, 512);
+        check (dB (std::max (truePeak (r.out[0]), truePeak (r.out[1]))) <= -1.0 + 0.02, "true peak under the ceiling on a wide mix, clipper on");
+        Engine b; b.prepare (sr, 4096); b.setCeiling (ceiling); b.setMidSide (true); b.setClip (0.8f);
+        auto q = run (b, loud, 37);
+        check (std::memcmp (q.out[0].data(), r.out[0].data(), q.out[0].size() * 4) == 0
+               && std::memcmp (q.out[1].data(), r.out[1].data(), q.out[1].size() * 4) == 0, "same result whatever the host's block size");
+
+        auto left = loud;
+        std::fill (left[1].begin(), left[1].end(), 0.0f);
+        Engine c; c.prepare (sr, 4096); c.setCeiling (ceiling); c.setMidSide (true); c.setSelectivity (1.0f);
+        auto z = run (c, left);
+        float stray = 0, most = 0;
+        for (float v : z.out[1]) stray = std::max (stray, std::abs (v));
+        for (float v : z.band) most = std::max (most, v);
+        check (most > 0.1f && stray < 1.0e-6f, "a source on one side stays on its side");
+    }
+    {
         std::printf ("\n-- loudness\n");
         Loudness l; l.prepare (sr);
         std::vector<float> s; for (int i = 0; i < (int) sr * 20; ++i) s.push_back ((float) (std::pow (10, -23 / 20.0) * std::sin (2 * kPi * 1000 * i / sr)));
