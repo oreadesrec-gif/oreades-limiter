@@ -1,0 +1,142 @@
+#include "PluginProcessor.h"
+#include "PluginEditor.h"
+
+namespace
+{
+juce::String withComma (float v, int decimals)
+{
+    auto s = juce::String (std::abs (v) < 0.5f * std::pow (10.0f, (float) -decimals) ? 0.0f : v, decimals);
+    return s.replaceCharacter ('.', ',');
+}
+float parse (const juce::String& s) { return s.replaceCharacter (',', '.').retainCharacters ("0123456789.-").getFloatValue(); }
+
+juce::AudioProcessorValueTreeState::ParameterLayout makeParameters()
+{
+    using Float = juce::AudioParameterFloat;
+    const auto dB = juce::AudioParameterFloatAttributes()
+        .withStringFromValueFunction ([] (float v, int) { return withComma (v, 1) + " dB"; })
+        .withValueFromStringFunction (parse);
+    const auto percent = juce::AudioParameterFloatAttributes()
+        .withStringFromValueFunction ([] (float v, int) { return withComma (v, 0) + " %"; })
+        .withValueFromStringFunction (parse);
+
+    juce::AudioProcessorValueTreeState::ParameterLayout layout;
+    layout.add (std::make_unique<Float> (juce::ParameterID { "gain", 1 }, "Gain", juce::NormalisableRange<float> (0.0f, 18.0f, 0.1f), 0.0f, dB));
+    layout.add (std::make_unique<Float> (juce::ParameterID { "ceiling", 1 }, "Plafond", juce::NormalisableRange<float> (-6.0f, 0.0f, 0.1f), -1.0f, dB));
+    layout.add (std::make_unique<Float> (juce::ParameterID { "selectivity", 1 }, juce::String::fromUTF8 ("Sélectivité"), juce::NormalisableRange<float> (0.0f, 100.0f, 1.0f), 60.0f, percent));
+    layout.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { "bypass", 1 }, "Bypass", false));
+    return layout;
+}
+}
+
+LimiterProcessor::LimiterProcessor()
+    : AudioProcessor (BusesProperties().withInput ("Input", juce::AudioChannelSet::stereo())
+                                       .withOutput ("Output", juce::AudioChannelSet::stereo())),
+      state (*this, nullptr, "OreadesLimiter", makeParameters()),
+      gain (state.getRawParameterValue ("gain")), ceiling (state.getRawParameterValue ("ceiling")),
+      selectivity (state.getRawParameterValue ("selectivity")), bypass (state.getRawParameterValue ("bypass"))
+{
+}
+
+bool LimiterProcessor::isBusesLayoutSupported (const BusesLayout& l) const
+{
+    const auto in = l.getMainInputChannelSet();
+    return in == l.getMainOutputChannelSet() && (in == juce::AudioChannelSet::stereo() || in == juce::AudioChannelSet::mono());
+}
+
+void LimiterProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
+{
+    const int size = juce::jmax (64, samplesPerBlock);
+    engine.setGain (juce::Decibels::decibelsToGain (gain->load()));
+    engine.prepare (sampleRate, size);
+    loudness.prepare (sampleRate);
+    meter.prepare (sampleRate);
+    for (auto& t : meterTail) t.assign ((size_t) (size + limiter::TruePeak::kTaps), 0.0f);
+    lastMeterBlock = 0;
+    work.setSize (2, size);
+    setLatencySamples (engine.latency());
+}
+
+void LimiterProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
+{
+    juce::ScopedNoDenormals noDenormals;
+    const int channels = juce::jmin (2, getTotalNumInputChannels(), buffer.getNumChannels());
+    if (channels == 0) return;
+
+    const float driven = juce::Decibels::decibelsToGain (gain->load());
+    engine.setGain (driven);
+    engine.setCeiling (juce::Decibels::decibelsToGain (ceiling->load()));
+    engine.setSelectivity (selectivity->load() * 0.01f);
+
+    const bool offline = isNonRealtime();
+    const bool off = bypass->load() > 0.5f;
+    const int mode = off ? (int) original : offline ? (int) master : listen.load();
+    const float trim = equalLevel && ! offline ? 1.0f / driven : 1.0f;
+
+    constexpr int tail = limiter::TruePeak::kTaps - 1;
+    for (int start = 0; start < buffer.getNumSamples();)   // hosts may send more than announced
+    {
+        const int n = juce::jmin (work.getNumSamples(), buffer.getNumSamples() - start);
+        for (int c = 0; c < 2; ++c) work.copyFrom (c, 0, buffer, juce::jmin (c, channels - 1), start, n);
+        const auto result = engine.process (work.getWritePointer (0), work.getWritePointer (1), n);
+
+        // The meters always read the master, whatever is being listened to.
+        loudness.process (off ? result.original[0] : work.getReadPointer (0), off ? result.original[1] : work.getReadPointer (1), n);
+        for (int c = 0; c < 2; ++c)
+        {
+            auto* t = meterTail[c].data();
+            std::copy (t + lastMeterBlock, t + lastMeterBlock + tail, t);
+            const float* src = off ? result.original[c] : work.getReadPointer (c);
+            std::copy (src, src + n, t + tail);
+            float peak = 0.0f;
+            for (int i = 0; i < n; ++i) peak = juce::jmax (peak, meter.between (t + i));
+            if (peak > outputPeak[c].load()) outputPeak[c] = peak;
+        }
+        lastMeterBlock = n;
+
+        {
+            const auto w = scopeFifo.write (n);
+            auto put = [&] (int at, int len, int from)
+            {
+                for (int i = 0; i < len; ++i)
+                    scope[(size_t) (at + i)] = 0.5f * (result.driven[0][from + i] + result.driven[1][from + i]);
+            };
+            put (w.startIndex1, w.blockSize1, 0);
+            put (w.startIndex2, w.blockSize2, w.blockSize1);
+        }
+
+        for (int c = 0; c < channels; ++c)
+        {
+            auto* out = buffer.getWritePointer (c, start);
+            const float* done = work.getReadPointer (c);
+            if (mode == original)    std::copy (result.original[c], result.original[c] + n, out);
+            else if (mode == delta)  for (int i = 0; i < n; ++i) out[i] = (result.driven[c][i] - done[i]) * trim;
+            else if (trim < 1.0f)   for (int i = 0; i < n; ++i) out[i] = done[i] * trim;
+            else                     std::copy (done, done + n, out);
+        }
+        start += n;
+    }
+}
+
+int LimiterProcessor::readScope (float* dest, int max)
+{
+    const auto r = scopeFifo.read (juce::jmin (max, scopeFifo.getNumReady()));
+    std::copy_n (scope.data() + r.startIndex1, r.blockSize1, dest);
+    std::copy_n (scope.data() + r.startIndex2, r.blockSize2, dest + r.blockSize1);
+    return r.blockSize1 + r.blockSize2;
+}
+
+juce::AudioProcessorEditor* LimiterProcessor::createEditor() { return new LimiterEditor (*this); }
+
+void LimiterProcessor::getStateInformation (juce::MemoryBlock& block)
+{
+    if (auto xml = state.copyState().createXml()) copyXmlToBinary (*xml, block);
+}
+
+void LimiterProcessor::setStateInformation (const void* data, int size)
+{
+    if (auto xml = getXmlFromBinary (data, size))
+        if (xml->hasTagName (state.state.getType())) state.replaceState (juce::ValueTree::fromXml (*xml));
+}
+
+juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new LimiterProcessor(); }

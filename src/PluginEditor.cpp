@@ -1,0 +1,498 @@
+#include "PluginEditor.h"
+
+using namespace ui;
+
+namespace
+{
+constexpr float kLow = 20.0f, kHigh = 20000.0f;
+constexpr float kCutRange = 6.0f;    // dB of reduction across the graph
+float toDb (float reduction) { return -juce::Decibels::gainToDecibels (juce::jmax (0.001f, 1.0f - reduction)); }
+}
+
+//==============================================================================
+LimiterLook::LimiterLook()
+{
+    setDefaultSansSerifTypeface (font (14.0f).getTypefacePtr());
+    setColour (juce::Slider::textBoxTextColourId, text);
+    setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
+    setColour (juce::TextEditor::highlightColourId, music.withAlpha (0.4f));
+    setColour (juce::TextEditor::backgroundColourId, field);
+    setColour (juce::TextEditor::textColourId, text);
+    setColour (juce::TextEditor::focusedOutlineColourId, music);
+    setColour (juce::CaretComponent::caretColourId, text);
+    setColour (juce::TooltipWindow::backgroundColourId, field);
+    setColour (juce::TooltipWindow::textColourId, text);
+    setColour (juce::TooltipWindow::outlineColourId, line);
+}
+
+void LimiterLook::drawRotarySlider (juce::Graphics& g, int x, int y, int w, int h, float pos, float start, float end, juce::Slider& s)
+{
+    const auto area = juce::Rectangle<int> (x, y, w, h).toFloat().reduced (5.0f);
+    const float r = juce::jmin (area.getWidth(), area.getHeight()) * 0.5f;
+    const auto c = area.getCentre();
+    const float angle = start + pos * (end - start);
+    const bool hot = s.isMouseOverOrDragging() || s.hasKeyboardFocus (true);
+
+    g.setColour (hot ? field.brighter (0.12f) : field.brighter (0.05f));
+    g.fillEllipse (juce::Rectangle<float> (r * 1.5f, r * 1.5f).withCentre (c));
+
+    const juce::PathStrokeType stroke (3.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded);
+    juce::Path track, value;
+    track.addCentredArc (c.x, c.y, r - 2, r - 2, 0, start, end, true);
+    g.setColour (line);
+    g.strokePath (track, stroke);
+    if (pos > 0.001f)
+    {
+        value.addCentredArc (c.x, c.y, r - 2, r - 2, 0, start, angle, true);
+        g.setColour (music.brighter (0.25f));
+        g.strokePath (value, stroke);
+    }
+    g.setColour (text);
+    g.drawLine ({ c.getPointOnCircumference (r * 0.42f, angle), c.getPointOnCircumference (r * 0.68f, angle) }, 2.5f);
+}
+
+juce::Slider::SliderLayout LimiterLook::getSliderLayout (juce::Slider& s)
+{
+    auto b = s.getLocalBounds();
+    juce::Slider::SliderLayout l;
+    l.sliderBounds = b.removeFromLeft (b.getHeight());
+    b.removeFromLeft (14);
+    l.textBoxBounds = b.withSizeKeepingCentre (b.getWidth(), 34).translated (0, 2);
+    return l;
+}
+
+juce::Label* LimiterLook::createSliderTextBox (juce::Slider& s)
+{
+    auto* l = LookAndFeel_V4::createSliderTextBox (s);
+    l->setFont (font (22.0f, 500));
+    l->setJustificationType (juce::Justification::centredLeft);
+    l->setBorderSize ({ 0, 0, 0, 0 });
+    l->setColour (juce::Label::backgroundColourId, juce::Colours::transparentBlack);
+    return l;
+}
+
+void LimiterLook::drawToggleButton (juce::Graphics& g, juce::ToggleButton& b, bool over, bool)
+{
+    auto r = b.getLocalBounds().toFloat();
+    auto pill = r.removeFromRight (34.0f).withSizeKeepingCentre (32.0f, 18.0f);
+    const bool on = b.getToggleState();
+    g.setColour (on ? wide : (over ? line.brighter (0.2f) : line));
+    g.fillRoundedRectangle (pill, 9.0f);
+    g.setColour (on ? bg : dim);
+    g.fillEllipse (juce::Rectangle<float> (12.0f, 12.0f).withCentre ({ on ? pill.getRight() - 9.0f : pill.getX() + 9.0f, pill.getCentreY() }));
+    g.setColour (on || over ? text : dim);
+    g.setFont (font (13.0f, 500));
+    g.drawText (b.getButtonText(), r.withTrimmedRight (8.0f), juce::Justification::centredRight);
+}
+
+//==============================================================================
+SpectrumView::SpectrumView (LimiterProcessor& p) : processor (p)
+{
+    re.resize (kSize); im.resize (kSize); window.resize (kSize);
+    for (int i = 0; i < kSize; ++i) window[(size_t) i] = 0.5f - 0.5f * std::cos (juce::MathConstants<float>::twoPi * (float) i / kSize);
+    level.fill (-120.0f);
+}
+
+float SpectrumView::xFor (float hz) const { return (float) getWidth() * std::log (hz / kLow) / std::log (kHigh / kLow); }
+
+void SpectrumView::refresh()
+{
+    float chunk[2048];
+    int got, total = 0;
+    while ((got = processor.readScope (chunk, 2048)) > 0)
+    {
+        for (int i = 0; i < got; ++i) { history[(size_t) writePos] = chunk[i]; writePos = (writePos + 1) % kSize; }
+        total += got;
+    }
+
+    if (total > 0)
+    {
+        for (int i = 0; i < kSize; ++i)
+        {
+            re[(size_t) i] = history[(size_t) ((writePos + i) % kSize)] * window[(size_t) i];
+            im[(size_t) i] = 0.0f;
+        }
+        fft.forward (re.data(), im.data());
+    }
+    const double rate = juce::jmax (1.0, processor.getSampleRate());
+    for (int p = 0; p < kPoints; ++p)
+    {
+        float now = -120.0f;
+        if (total > 0)
+        {
+            // power in a sixth of an octave, tilted so that music looks level
+            const double hz = kLow * std::pow ((double) kHigh / kLow, (double) p / (kPoints - 1));
+            const double lo = hz * 0.944 * kSize / rate, hi = hz * 1.059 * kSize / rate;
+            double power = 0.0;
+            int k = juce::jmax (1, (int) std::floor (lo));
+            const int last = juce::jmin (kSize / 2 - 1, (int) std::ceil (hi));
+            int count = 0;
+            for (; k <= last; ++k, ++count) power += (double) re[(size_t) k] * re[(size_t) k] + (double) im[(size_t) k] * im[(size_t) k];
+            if (count > 0) power *= juce::jmax (1.0, hi - lo) / count;
+            now = (float) (10.0 * std::log10 (power * 16.0 / ((double) kSize * kSize) + 1.0e-12));
+        }
+        auto& l = level[(size_t) p];
+        l = now > l ? l + 0.6f * (now - l) : juce::jmax (now, l - 1.3f);
+    }
+
+    wideNow = toDb (processor.engine.takeWideReduction());
+    wideShown = juce::jmax (wideNow, wideShown * 0.86f);
+    mostSelective = 0.0f;
+    for (int b = 0; b < limiter::Engine::kBands; ++b)
+    {
+        const float d = toDb (processor.engine.takeBandReduction (b));
+        mostSelective = juce::jmax (mostSelective, d);
+        bands[(size_t) b] = juce::jmax (d, bands[(size_t) b] * 0.86f);
+    }
+    repaint();
+}
+
+void SpectrumView::paint (juce::Graphics& g)
+{
+    const auto area = getLocalBounds().toFloat();
+    const float w = area.getWidth(), h = area.getHeight() - 20.0f;
+    g.setColour (field);
+    g.fillRoundedRectangle (area, 6.0f);
+    juce::Path clip;
+    clip.addRoundedRectangle (area, 6.0f);
+    g.saveState();
+    g.reduceClipRegion (clip);
+
+    g.setFont (font (11.0f));
+    for (float hz : { 50.0f, 100.0f, 200.0f, 500.0f, 1000.0f, 2000.0f, 5000.0f, 10000.0f })
+    {
+        const float x = xFor (hz);
+        g.setColour (line.withAlpha (0.6f));
+        g.drawVerticalLine (juce::roundToInt (x), 0.0f, h);
+        g.setColour (dim);
+        g.drawText (hz < 1000.0f ? juce::String ((int) hz) : juce::String ((int) (hz / 1000.0f)) + " k",
+                    juce::Rectangle<float> (x - 20, h + 3, 40, 14), juce::Justification::centred);
+    }
+    for (int db : { 1, 2, 3, 4, 5 })
+    {
+        const float y = h * (float) db / kCutRange;
+        g.setColour (line.withAlpha (0.6f));
+        g.drawHorizontalLine (juce::roundToInt (y), 0.0f, w);
+        g.setColour (dim);
+        g.drawText (number ((float) -db, 0), juce::Rectangle<float> (w - 34, y - 15, 28, 14), juce::Justification::centredRight);
+    }
+
+    // the music
+    juce::Path wave;
+    for (int p = 0; p < kPoints; ++p)
+    {
+        const float x = w * (float) p / (kPoints - 1);
+        const float y = juce::jmap (juce::jlimit (-78.0f, 0.0f, level[(size_t) p]), -78.0f, 0.0f, h, h * 0.12f);
+        p == 0 ? wave.startNewSubPath (x, y) : wave.lineTo (x, y);
+    }
+    auto body = wave;
+    body.lineTo (w, h);
+    body.lineTo (0, h);
+    body.closeSubPath();
+    g.setColour (music.withAlpha (0.22f));
+    g.fillPath (body);
+    g.setColour (music.withAlpha (0.9f));
+    g.strokePath (wave, juce::PathStrokeType (1.4f));
+
+    // what is taken from it, hanging from the top
+    constexpr int nb = limiter::Engine::kBands;
+    const auto cutAt = [this] (int b) { return bands[(size_t) juce::jlimit (0, nb - 1, b)] + wideShown; };
+    float most = 0.0f; int where = 0;
+    for (int b = 0; b < nb; ++b) if (cutAt (b) > most) { most = cutAt (b); where = b; }
+
+    if (most > 0.02f)
+    {
+        const auto yFor = [h] (float db) { return h * juce::jmin (db, kCutRange) / kCutRange; };
+        juce::Path curve;
+        curve.startNewSubPath (0.0f, yFor (cutAt (0)));
+        float lastX = 0.0f, lastY = yFor (cutAt (0));
+        for (int b = 0; b <= nb; ++b)
+        {
+            const float x = b == nb ? w : xFor (processor.engine.bandCentre (b)), y = yFor (cutAt (b)), mid = 0.5f * (x + lastX);
+            curve.cubicTo (mid, lastY, mid, y, x, y);
+            lastX = x; lastY = y;
+        }
+        auto fill = curve;
+        fill.lineTo (w, 0); fill.lineTo (0, 0); fill.closeSubPath();
+        g.setColour (cut.withAlpha (0.24f));
+        g.fillPath (fill);
+        g.setColour (cut);
+        g.strokePath (curve, juce::PathStrokeType (2.0f));
+        if (wideShown > 0.02f)
+        {
+            const float y = yFor (wideShown);
+            const float dash[] { 4.0f, 4.0f };
+            g.setColour (wide);
+            g.drawDashedLine ({ 0.0f, y, w, y }, dash, 2, 1.2f);
+        }
+        if (most > 0.1f)
+        {
+            const float hz = processor.engine.bandCentre (where);
+            const bool local = most - wideShown > 0.1f;
+            juce::String label = number (-most) + " dB";
+            if (local) label << "  " << (hz < 1000.0f ? juce::String (juce::roundToInt (hz / 10.0f) * 10) + " Hz" : number (hz / 1000.0f) + " kHz");
+            const float x = juce::jlimit (6.0f, w - 150.0f, local ? xFor (hz) - 60.0f : w * 0.5f - 60.0f);
+            g.setColour (text);
+            g.setFont (font (14.0f, 600));
+            g.drawText (label, juce::Rectangle<float> (x, juce::jmin (yFor (most) + 7.0f, h - 24.0f), 140, 18), juce::Justification::centred);
+        }
+    }
+    g.restoreState();
+}
+
+//==============================================================================
+void HistoryView::add (float s, float w)
+{
+    selective[(size_t) pos] = s;
+    wide[(size_t) pos] = w;
+    pos = (pos + 1) % kPoints;
+    repaint();
+}
+
+void HistoryView::paint (juce::Graphics& g)
+{
+    const auto area = getLocalBounds().toFloat();
+    g.setColour (field);
+    g.fillRoundedRectangle (area, 6.0f);
+    const float w = area.getWidth(), h = area.getHeight();
+    const auto draw = [&] (const std::array<float, kPoints>& data, juce::Colour c)
+    {
+        juce::Path p;
+        p.startNewSubPath (0, 0);
+        for (int i = 0; i < kPoints; ++i)
+            p.lineTo (w * (float) i / (kPoints - 1), h * juce::jmin (4.0f, data[(size_t) ((pos + i) % kPoints)]) / 4.0f);
+        p.lineTo (w, 0);
+        p.closeSubPath();
+        g.setColour (c.withAlpha (0.3f));
+        g.fillPath (p);
+        g.setColour (c);
+        g.strokePath (p, juce::PathStrokeType (1.2f));
+    };
+    draw (selective, cut);
+    draw (wide, ui::wide);
+    g.setFont (font (11.5f, 500));
+    auto legend = getLocalBounds().reduced (10, 5).removeFromBottom (15);
+    g.setColour (cut);
+    g.drawText (fr ("Fréquences ciblées"), legend.removeFromLeft (118), juce::Justification::centredLeft);
+    g.setColour (ui::wide);
+    g.drawText ("Large bande", legend.removeFromLeft (90), juce::Justification::centredLeft);
+    g.setColour (dim);
+    g.drawText ("12 s", legend, juce::Justification::centredRight);
+}
+
+//==============================================================================
+MeterView::MeterView (LimiterProcessor& p) : processor (p)
+{
+    setTooltip (fr ("Cliquer pour remettre les mesures à zéro"));
+    setMouseCursor (juce::MouseCursor::PointingHandCursor);
+}
+
+void MeterView::refresh()
+{
+    for (int c = 0; c < 2; ++c)
+    {
+        const float now = juce::Decibels::gainToDecibels (processor.takeOutputPeak (c));
+        shown[c] = juce::jmax (now, shown[c] - 0.7f);
+        peakMax = juce::jmax (peakMax, now);
+    }
+    repaint();
+}
+
+void MeterView::mouseUp (const juce::MouseEvent&)
+{
+    peakMax = -100.0f;
+    processor.loudness.requestReset();
+}
+
+void MeterView::paint (juce::Graphics& g)
+{
+    auto area = getLocalBounds();
+    auto bars = area.removeFromLeft (44).toFloat();
+    area.removeFromLeft (18);
+    constexpr float low = -48.0f;
+    for (int c = 0; c < 2; ++c)
+    {
+        auto bar = bars.removeFromLeft (18.0f);
+        bars.removeFromLeft (6.0f);
+        g.setColour (field);
+        g.fillRoundedRectangle (bar, 3.0f);
+        const float level = juce::jlimit (0.0f, 1.0f, (shown[c] - low) / -low);
+        if (level > 0.0f)
+        {
+            g.setColour (music);
+            g.fillRoundedRectangle (bar.removeFromBottom (bar.getHeight() * level), 3.0f);
+        }
+    }
+    const float ceiling = processor.state.getRawParameterValue ("ceiling")->load();
+    g.setColour (cut);
+    g.fillRect (0.0f, (float) getHeight() * (ceiling / low), 42.0f, 2.0f);
+
+    const auto show = [&] (const juce::String& name, float value, const juce::String& unit, bool big)
+    {
+        g.setColour (dim);
+        g.setFont (font (12.0f));
+        g.drawText (name, area.removeFromTop (16), juce::Justification::centredLeft);
+        auto row = area.removeFromTop (big ? 38 : 26);
+        const auto f = font (big ? 31.0f : 19.0f, 500);
+        const auto shownText = value <= -70.0f ? fr ("\xe2\x80\x93") : number (value);
+        g.setColour (text);
+        g.setFont (f);
+        const int width = juce::roundToInt (juce::GlyphArrangement::getStringWidth (f, shownText)) + 4;
+        g.drawText (shownText, row, juce::Justification::centredLeft);
+        g.setColour (dim);
+        g.setFont (font (11.5f));
+        g.drawText (unit, row.withTrimmedLeft (width + 3).withTrimmedTop (big ? 9 : 3), juce::Justification::centredLeft);
+        area.removeFromTop (juce::jmin (16, getHeight() / 26));
+    };
+    show (fr ("Intégré"), processor.loudness.integrated, "LUFS", true);
+    show ("Court terme", processor.loudness.shortTerm, "LUFS", false);
+    show (fr ("Momentané"), processor.loudness.momentary, "LUFS", false);
+    show (fr ("Crête vraie max"), peakMax, "dBTP", false);
+}
+
+//==============================================================================
+ListenSwitch::ListenSwitch (LimiterProcessor& p) : processor (p)
+{
+    const char* names[] { "Master", "Original", "Delta" };
+    const char* tips[] { "Le résultat final",
+                         "Le signal d'entrée, sans gain ni limiteur",
+                         "Uniquement ce que le limiteur retire" };
+    for (int i = 0; i < 3; ++i)
+    {
+        auto* b = choices.add (new Choice (names[i]));
+        b->setTooltip (fr (tips[i]));
+        b->setClickingTogglesState (true);
+        b->setRadioGroupId (1);
+        b->setToggleState (i == processor.listen, juce::dontSendNotification);
+        b->onClick = [this, i, b] { if (b->getToggleState()) { processor.listen = i; if (onChange) onChange(); } };
+        addAndMakeVisible (b);
+    }
+}
+
+void ListenSwitch::paint (juce::Graphics& g)
+{
+    g.setColour (field);
+    g.fillRoundedRectangle (getLocalBounds().toFloat(), 6.0f);
+}
+
+void ListenSwitch::resized()
+{
+    auto r = getLocalBounds().reduced (3);
+    const int w = r.getWidth() / 3;
+    for (auto* b : choices) b->setBounds (r.removeFromLeft (w));
+}
+
+void ListenSwitch::Choice::paintButton (juce::Graphics& g, bool over, bool)
+{
+    const bool on = getToggleState();
+    const auto colour = getName() == "Master" ? ui::text : getName() == "Delta" ? cut : wide;
+    if (on)
+    {
+        g.setColour (colour);
+        g.fillRoundedRectangle (getLocalBounds().toFloat(), 4.0f);
+    }
+    g.setColour (on ? bg : over ? ui::text : dim);
+    g.setFont (font (13.5f, on ? 600 : 500));
+    g.drawText (getName(), getLocalBounds(), juce::Justification::centred);
+}
+
+//==============================================================================
+LimiterEditor::LimiterEditor (LimiterProcessor& p)
+    : AudioProcessorEditor (p), processor (p), spectrum (p), meters (p), listen (p)
+{
+    setLookAndFeel (&look);
+    addAndMakeVisible (spectrum);
+    addAndMakeVisible (history);
+    addAndMakeVisible (meters);
+    addAndMakeVisible (listen);
+
+    equal.setButtonText (fr ("Niveau égal"));
+    equal.setTooltip (fr ("Retire le gain à l'écoute, pour comparer avec l'original sans être trompé par le volume. Sans effet sur un export hors temps réel."));
+    equal.setToggleState (processor.equalLevel, juce::dontSendNotification);
+    equal.onClick = [this] { processor.equalLevel = equal.getToggleState(); repaint(); };
+    addAndMakeVisible (equal);
+    listen.onChange = [this] { repaint(); };
+
+    const char* ids[] { "gain", "ceiling", "selectivity" };
+    const char* names[] { "Gain", "Plafond", "Sélectivité" };
+    const char* hints[] { "Pousse vers le plafond", "Crête vraie maximale", "0 : large bande, 100 : ciblé" };
+    for (size_t i = 0; i < knobs.size(); ++i)
+    {
+        auto& k = knobs[i];
+        k.slider.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
+        k.slider.setTextBoxStyle (juce::Slider::TextBoxRight, false, 110, 34);
+        k.slider.setWantsKeyboardFocus (true);
+        k.slider.setTitle (fr (names[i]));
+        k.slider.setLookAndFeel (&look);
+        k.link = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (processor.state, ids[i], k.slider);
+        k.name.setText (fr (names[i]), juce::dontSendNotification);
+        k.name.setFont (font (14.0f, 600));
+        k.name.setColour (juce::Label::textColourId, text);
+        k.hint.setText (fr (hints[i]), juce::dontSendNotification);
+        k.hint.setFont (font (12.0f));
+        k.hint.setColour (juce::Label::textColourId, dim);
+        for (auto* l : { &k.name, &k.hint })
+        {
+            l->setBorderSize ({ 0, 0, 0, 0 });
+            l->setInterceptsMouseClicks (false, false);
+        }
+        addAndMakeVisible (k.slider);
+        addAndMakeVisible (k.name);
+        addAndMakeVisible (k.hint);
+    }
+
+    setResizable (true, true);
+    setResizeLimits (820, 540, 1800, 1200);
+    setSize (1000, 640);
+    startTimerHz (30);
+}
+
+LimiterEditor::~LimiterEditor()
+{
+    stopTimer();
+    for (auto& k : knobs) k.slider.setLookAndFeel (nullptr);
+    setLookAndFeel (nullptr);
+}
+
+void LimiterEditor::refresh()
+{
+    spectrum.refresh();
+    history.add (spectrum.selectiveDb(), spectrum.wideDb());
+    meters.refresh();
+}
+
+void LimiterEditor::paint (juce::Graphics& g)
+{
+    g.fillAll (bg);
+    auto head = getLocalBounds().reduced (22, 0).removeFromTop (60);
+    g.setColour (text);
+    g.setFont (font (18.0f, 600));
+    g.drawText ("Oreades Limiter", head, juce::Justification::centredLeft);
+}
+
+void LimiterEditor::resized()
+{
+    auto r = getLocalBounds().reduced (22, 0);
+    auto head = r.removeFromTop (60);
+    equal.setBounds (head.removeFromRight (140).withSizeKeepingCentre (140, 28));
+    listen.setBounds (getLocalBounds().removeFromTop (60).withSizeKeepingCentre (270, 34));
+
+    auto foot = r.removeFromBottom (124);
+    r.removeFromBottom (4);
+    const int column = foot.getWidth() / 3;
+    for (auto& k : knobs)
+    {
+        auto cell = foot.removeFromLeft (column).withSizeKeepingCentre (column, 88);
+        k.slider.setBounds (cell);
+        auto side = cell.withTrimmedLeft (cell.getHeight() + 14);
+        k.name.setBounds (side.removeFromTop (22));
+        k.hint.setBounds (side.removeFromBottom (18));
+    }
+
+    auto right = r.removeFromRight (178);
+    r.removeFromRight (20);
+    meters.setBounds (right);
+    history.setBounds (r.removeFromBottom (66));
+    r.removeFromBottom (10);
+    spectrum.setBounds (r);
+}
