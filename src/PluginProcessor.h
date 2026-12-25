@@ -38,14 +38,17 @@ public:
     juce::AudioProcessorValueTreeState state;
     limiter::Engine engine;
     limiter::Loudness loudness;
+    limiter::LoudnessMatch match;   // the master next to what enters the limiter
 
     // Listening choices. Not parameters and not saved: a session never reopens,
     // and a file is never rendered, on the delta or the original.
     std::atomic<int> listen { master };
+    /** Master and original at the same loudness: the louder of the two is turned down. */
     std::atomic<bool> equalLevel { false };
 
 private:
-    std::atomic<float> *gain, *ceiling, *selectivity, *clip, *midSide, *bypass;
+    std::atomic<float> *gain, *ceiling, *selectivity, *clip, *clipSoftness, *midSide, *midSideBias, *bypass;
+    float masterTrim = 1.0f, originalTrim = 1.0f;
     limiter::TruePeak meter;
     std::vector<float> meterTail[2];
     int lastMeterBlock = 0;

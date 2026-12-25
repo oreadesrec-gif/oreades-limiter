@@ -20,12 +20,23 @@ juce::AudioProcessorValueTreeState::ParameterLayout makeParameters()
         .withStringFromValueFunction ([] (float v, int) { return withComma (v, 0) + " %"; })
         .withValueFromStringFunction (parse);
 
+    // Which part the bands spare in mid/side: under zero the centre, over zero the sides.
+    const auto spared = juce::AudioParameterFloatAttributes()
+        .withStringFromValueFunction ([] (float v, int)
+        {
+            if (std::abs (v) < 0.5f) return juce::String ("Neutre");
+            return juce::String::fromUTF8 (v > 0.0f ? "Côtés " : "Centre ") + withComma (std::abs (v), 0) + " %";
+        })
+        .withValueFromStringFunction ([] (const juce::String& s) { return s.containsIgnoreCase ("centre") ? -std::abs (parse (s)) : parse (s); });
+
     juce::AudioProcessorValueTreeState::ParameterLayout layout;
     layout.add (std::make_unique<Float> (juce::ParameterID { "gain", 1 }, "Gain", juce::NormalisableRange<float> (0.0f, 18.0f, 0.1f), 0.0f, dB));
     layout.add (std::make_unique<Float> (juce::ParameterID { "ceiling", 1 }, "Plafond", juce::NormalisableRange<float> (-6.0f, 0.0f, 0.1f), -1.0f, dB));
     layout.add (std::make_unique<Float> (juce::ParameterID { "selectivity", 1 }, juce::String::fromUTF8 ("Sélectivité"), juce::NormalisableRange<float> (0.0f, 100.0f, 1.0f), 60.0f, percent));
     layout.add (std::make_unique<Float> (juce::ParameterID { "clip", 1 }, juce::String::fromUTF8 ("Écrêtage"), juce::NormalisableRange<float> (0.0f, 6.0f, 0.1f), 0.0f, dB));
+    layout.add (std::make_unique<Float> (juce::ParameterID { "clipsoft", 1 }, juce::String::fromUTF8 ("Douceur de l'écrêtage"), juce::NormalisableRange<float> (0.0f, 100.0f, 1.0f), 0.0f, percent));
     layout.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { "midside", 1 }, "Mid/Side", false));
+    layout.add (std::make_unique<Float> (juce::ParameterID { "msbias", 1 }, juce::String::fromUTF8 ("Mid/Side : part épargnée"), juce::NormalisableRange<float> (-100.0f, 100.0f, 1.0f), 0.0f, spared));
     layout.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { "bypass", 1 }, "Bypass", false));
     return layout;
 }
@@ -37,7 +48,8 @@ LimiterProcessor::LimiterProcessor()
       state (*this, nullptr, "OreadesLimiter", makeParameters()),
       gain (state.getRawParameterValue ("gain")), ceiling (state.getRawParameterValue ("ceiling")),
       selectivity (state.getRawParameterValue ("selectivity")), clip (state.getRawParameterValue ("clip")),
-      midSide (state.getRawParameterValue ("midside")), bypass (state.getRawParameterValue ("bypass"))
+      clipSoftness (state.getRawParameterValue ("clipsoft")), midSide (state.getRawParameterValue ("midside")),
+      midSideBias (state.getRawParameterValue ("msbias")), bypass (state.getRawParameterValue ("bypass"))
 {
 }
 
@@ -54,6 +66,8 @@ void LimiterProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     engine.setClip (juce::Decibels::decibelsToGain (-clip->load()));
     engine.prepare (sampleRate, size);
     loudness.prepare (sampleRate);
+    match.prepare (sampleRate);
+    masterTrim = originalTrim = 1.0f;
     meter.prepare (sampleRate);
     for (auto& t : meterTail) t.assign ((size_t) (size + limiter::TruePeak::kTaps), 0.0f);
     lastMeterBlock = 0;
@@ -72,12 +86,14 @@ void LimiterProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     engine.setCeiling (juce::Decibels::decibelsToGain (ceiling->load()));
     engine.setSelectivity (selectivity->load() * 0.01f);
     engine.setClip (juce::Decibels::decibelsToGain (-clip->load()));
+    engine.setClipSoftness (clipSoftness->load() * 0.01f);
     engine.setMidSide (midSide->load() > 0.5f);
+    engine.setMidSideBias (midSideBias->load() * 0.01f);
 
     const bool offline = isNonRealtime();
     const bool off = bypass->load() > 0.5f;
     const int mode = off ? (int) original : offline ? (int) master : listen.load();
-    const float trim = equalLevel && ! offline ? 1.0f / driven : 1.0f;
+    const bool matched = equalLevel && ! offline && ! off;
 
     constexpr int tail = limiter::TruePeak::kTaps - 1;
     for (int start = 0; start < buffer.getNumSamples();)   // hosts may send more than announced
@@ -85,6 +101,17 @@ void LimiterProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
         const int n = juce::jmin (work.getNumSamples(), buffer.getNumSamples() - start);
         for (int c = 0; c < 2; ++c) work.copyFrom (c, 0, buffer, juce::jmin (c, channels - 1), start, n);
         const auto result = engine.process (work.getWritePointer (0), work.getWritePointer (1), n);
+
+        // Equal loudness: the gain, less what the limiter took, is how much louder
+        // the master is. The louder of the two is turned down, never the other up.
+        match.process (result.driven[0], result.driven[1], work.getReadPointer (0), work.getReadPointer (1), n);
+        const float louder = driven * match.ratio.load();
+        const float masterTo = matched && louder > 1.0f ? 1.0f / louder : 1.0f, originalTo = matched && louder < 1.0f ? louder : 1.0f;
+        const float masterFrom = masterTrim, originalFrom = originalTrim;
+        masterTrim = masterTo;
+        originalTrim = originalTo;
+        const bool masterPlain = masterFrom == 1.0f && masterTo == 1.0f, originalPlain = originalFrom == 1.0f && originalTo == 1.0f;
+        const auto ramp = [n] (float from, float to, int i) { return from + (to - from) * (float) (i + 1) / (float) n; };
 
         // The meters always read the master, whatever is being listened to.
         loudness.process (off ? result.original[0] : work.getReadPointer (0), off ? result.original[1] : work.getReadPointer (1), n);
@@ -115,9 +142,13 @@ void LimiterProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
         {
             auto* out = buffer.getWritePointer (c, start);
             const float* done = work.getReadPointer (c);
-            if (mode == original)    std::copy (result.original[c], result.original[c] + n, out);
-            else if (mode == delta)  for (int i = 0; i < n; ++i) out[i] = (result.driven[c][i] - done[i]) * trim;
-            else if (trim < 1.0f)   for (int i = 0; i < n; ++i) out[i] = done[i] * trim;
+            if (mode == original)
+            {
+                if (originalPlain) std::copy (result.original[c], result.original[c] + n, out);
+                else for (int i = 0; i < n; ++i) out[i] = result.original[c][i] * ramp (originalFrom, originalTo, i);
+            }
+            else if (mode == delta)  for (int i = 0; i < n; ++i) out[i] = (result.driven[c][i] - done[i]) * ramp (masterFrom, masterTo, i);
+            else if (! masterPlain)  for (int i = 0; i < n; ++i) out[i] = done[i] * ramp (masterFrom, masterTo, i);
             else                     std::copy (done, done + n, out);
         }
         start += n;

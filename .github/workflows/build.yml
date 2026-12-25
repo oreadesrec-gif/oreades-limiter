@@ -24,3 +24,8 @@ jobs:
           name: Oreades-Limiter-VST3-Windows
           path: build/OreadesLimiter_artefacts/Release/VST3/
           if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Oreades-Render-Windows
+          path: build/Release/oreades-render.exe
+          if-no-files-found: error

@@ -51,10 +51,30 @@ void LimiterLook::drawRotarySlider (juce::Graphics& g, int x, int y, int w, int 
     g.drawLine ({ c.getPointOnCircumference (r * 0.42f, angle), c.getPointOnCircumference (r * 0.68f, angle) }, 2.5f);
 }
 
+void LimiterLook::drawLinearSlider (juce::Graphics& g, int x, int y, int w, int h, float pos, float, float, juce::Slider::SliderStyle, juce::Slider& s)
+{
+    const float alpha = s.isEnabled() ? 1.0f : 0.35f, mid = (float) y + (float) h * 0.5f;
+    const bool hot = s.isEnabled() && (s.isMouseOverOrDragging() || s.hasKeyboardFocus (true));
+    g.setColour ((hot ? line.brighter (0.2f) : line).withMultipliedAlpha (alpha));
+    g.fillRoundedRectangle ((float) x, mid - 1.5f, (float) w, 3.0f, 1.5f);
+    // filled from zero: from the left, or from the middle when the setting goes both ways
+    const float zero = s.getMinimum() < 0.0 ? (float) x + (float) w * 0.5f : (float) x;
+    g.setColour (music.brighter (0.25f).withMultipliedAlpha (alpha));
+    g.fillRoundedRectangle (juce::jmin (zero, pos), mid - 1.5f, std::abs (pos - zero), 3.0f, 1.5f);
+    g.setColour (text.withMultipliedAlpha (alpha));
+    g.fillEllipse (juce::Rectangle<float> (hot ? 11.0f : 9.0f, hot ? 11.0f : 9.0f).withCentre ({ pos, mid }));
+}
+
 juce::Slider::SliderLayout LimiterLook::getSliderLayout (juce::Slider& s)
 {
     auto b = s.getLocalBounds();
     juce::Slider::SliderLayout l;
+    if (! s.isRotary())
+    {
+        l.textBoxBounds = b.removeFromRight (s.getTextBoxWidth());
+        l.sliderBounds = b.reduced (7, 0);
+        return l;
+    }
     l.sliderBounds = b.removeFromLeft (b.getHeight());
     b.removeFromLeft (14);
     l.textBoxBounds = b.withSizeKeepingCentre (b.getWidth(), 34).translated (0, 2);
@@ -64,7 +84,7 @@ juce::Slider::SliderLayout LimiterLook::getSliderLayout (juce::Slider& s)
 juce::Label* LimiterLook::createSliderTextBox (juce::Slider& s)
 {
     auto* l = LookAndFeel_V4::createSliderTextBox (s);
-    l->setFont (font (22.0f, 500));
+    l->setFont (s.isRotary() ? font (22.0f, 500) : font (12.5f, 500));
     l->setJustificationType (juce::Justification::centredLeft);
     l->setBorderSize ({ 0, 0, 0, 0 });
     l->setColour (juce::Label::backgroundColourId, juce::Colours::transparentBlack);
@@ -438,17 +458,38 @@ LimiterEditor::LimiterEditor (LimiterProcessor& p)
     addAndMakeVisible (listen);
 
     equal.setButtonText (fr ("Niveau égal"));
-    equal.setTooltip (fr ("Retire le gain à l'écoute, pour comparer avec l'original sans être trompé par le volume. Sans effet sur un export hors temps réel."));
+    equal.setTooltip (fr ("Master et original à la même sonie, pour comparer sans être trompé par le volume : le plus fort des deux est baissé. Le niveau est mesuré sur les dernières secondes. Sans effet sur un export hors temps réel."));
     equal.setToggleState (processor.equalLevel, juce::dontSendNotification);
     equal.onClick = [this] { processor.equalLevel = equal.getToggleState(); repaint(); };
     addAndMakeVisible (equal);
     listen.onChange = [this] { repaint(); };
 
     midSide.setButtonText ("Mid/Side");
-    midSide.setTooltip (fr ("Le centre et les côtés de chaque bande perdent chacun leur part de la crête, au lieu de baisser ensemble. Une crête faite par le centre laisse les côtés intacts. Sans effet à 0 % de sélectivité."));
+    midSide.setTooltip (fr ("Le centre et les côtés de chaque bande perdent chacun leur part de la crête, au lieu de baisser ensemble. Une crête faite par le centre laisse les côtés intacts. Le curseur à côté épargne l'un ou l'autre. Sans effet à 0 % de sélectivité."));
     midSideLink = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (processor.state, "midside", midSide);
     midSide.onStateChange = [this] { spectrum.repaint(); };
     addAndMakeVisible (midSide);
+
+    const auto fine = [this] (Fine& f, const char* id, const char* title, const char* tip, int textWidth)
+    {
+        f.slider.setSliderStyle (juce::Slider::LinearHorizontal);
+        f.slider.setTextBoxStyle (juce::Slider::TextBoxRight, false, textWidth, 20);
+        f.slider.setTitle (fr (title));
+        f.slider.setTooltip (fr (tip));
+        f.slider.setLookAndFeel (&look);
+        f.link = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (processor.state, id, f.slider);
+        addAndMakeVisible (f.slider);
+    };
+    fine (softness, "clipsoft", "Douceur de l'écrêtage",
+          "0 % : écrêtage dur. Plus haut, l'angle devient une courbe qui commence sous le niveau d'écrêtage, avec moins d'harmoniques aiguës. La crête finit à la même hauteur.", 46);
+    fine (spared, "msbias", "Mid/Side : part épargnée",
+          "En Mid/Side, épargne le centre ou les côtés : à 100 %, les bandes n'y touchent plus et l'autre part prend la réduction. Double-clic : neutre.", 80);
+    softnessName.setText ("Douceur", juce::dontSendNotification);
+    softnessName.setFont (font (12.5f, 500));
+    softnessName.setColour (juce::Label::textColourId, dim);
+    softnessName.setBorderSize ({ 0, 0, 0, 0 });
+    softnessName.setInterceptsMouseClicks (false, false);
+    addAndMakeVisible (softnessName);
 
     const char* ids[] { "gain", "clip", "ceiling", "selectivity" };
     const char* names[] { "Gain", "Écrêtage", "Plafond", "Sélectivité" };
@@ -481,8 +522,8 @@ LimiterEditor::LimiterEditor (LimiterProcessor& p)
     }
 
     setResizable (true, true);
-    setResizeLimits (960, 540, 1800, 1200);
-    setSize (1080, 640);
+    setResizeLimits (960, 566, 1800, 1200);
+    setSize (1080, 666);
     startTimerHz (30);
 }
 
@@ -490,6 +531,8 @@ LimiterEditor::~LimiterEditor()
 {
     stopTimer();
     for (auto& k : knobs) k.slider.setLookAndFeel (nullptr);
+    softness.slider.setLookAndFeel (nullptr);
+    spared.slider.setLookAndFeel (nullptr);
     setLookAndFeel (nullptr);
 }
 
@@ -498,6 +541,9 @@ void LimiterEditor::refresh()
     spectrum.refresh();
     history.add (spectrum.selectiveDb(), spectrum.wideDb(), spectrum.clipDb());
     meters.refresh();
+    // The small settings only act with what they belong to.
+    softness.slider.setEnabled (processor.state.getRawParameterValue ("clip")->load() > 0.0f);
+    spared.slider.setEnabled (processor.state.getRawParameterValue ("midside")->load() > 0.5f);
 }
 
 void LimiterEditor::paint (juce::Graphics& g)
@@ -514,19 +560,34 @@ void LimiterEditor::resized()
     auto r = getLocalBounds().reduced (22, 0);
     auto head = r.removeFromTop (60);
     equal.setBounds (head.removeFromRight (140).withSizeKeepingCentre (140, 28));
-    midSide.setBounds (head.removeFromRight (118).withSizeKeepingCentre (118, 28));
     listen.setBounds (getLocalBounds().removeFromTop (60).withSizeKeepingCentre (270, 34));
 
-    auto foot = r.removeFromBottom (124);
+    auto foot = r.removeFromBottom (150);
     r.removeFromBottom (4);
     const int column = foot.getWidth() / (int) knobs.size();
-    for (auto& k : knobs)
+    foot.removeFromTop (14);
+    auto lower = foot.withTop (foot.getY() + 88 + 10).withHeight (22);   // under the knobs
+    for (size_t i = 0; i < knobs.size(); ++i)
     {
-        auto cell = foot.removeFromLeft (column).withSizeKeepingCentre (column, 88);
+        auto& k = knobs[i];
+        auto cell = foot.removeFromLeft (column).withHeight (88);
         k.slider.setBounds (cell);
         auto side = cell.withTrimmedLeft (cell.getHeight() + 14);
         k.name.setBounds (side.removeFromTop (22));
         k.hint.setBounds (side.removeFromBottom (18));
+
+        auto under = lower.removeFromLeft (column).withTrimmedRight (10);
+        if (i == 1)        // clipper
+        {
+            softnessName.setBounds (under.removeFromLeft (58));
+            softness.slider.setBounds (under);
+        }
+        else if (i == 3)   // selectivity
+        {
+            midSide.setBounds (under.removeFromLeft (98));
+            under.removeFromLeft (6);
+            spared.slider.setBounds (under);
+        }
     }
 
     auto right = r.removeFromRight (178);

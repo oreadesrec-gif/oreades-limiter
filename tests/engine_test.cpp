@@ -265,7 +265,7 @@ int main()
                     check (dB (tp) <= -1.0 + 0.02, "true peak under the ceiling");
                 }
             }
-            check (-dB (1 - depth) < 3.15 && limited[1] > limited[0] + 1.0, "the clipper takes its depth and no more, and the limiter has less to do");
+            check (-dB (1 - depth) < 3.005 && limited[1] > limited[0] + 1.0, "the clipper takes its depth and no more, and the limiter has less to do");
         }
         {
             // One crest 1 dB over the ceiling: within the depth, so the clipper takes it whole.
@@ -321,6 +321,23 @@ int main()
         check (std::memcmp (q.out[0].data(), r.out[0].data(), q.out[0].size() * 4) == 0
                && std::memcmp (q.out[1].data(), r.out[1].data(), q.out[1].size() * 4) == 0, "same result whatever the host's block size");
 
+        for (float bias : { -1.0f, 1.0f })
+        {
+            Engine p; p.prepare (sr, 4096); p.setCeiling (ceiling); p.setMidSide (true); p.setMidSideBias (bias); p.setSelectivity (1.0f);
+            float mid = 0, side = 0;
+            const int len = (int) loud[0].size();
+            Stereo out = loud;
+            for (int i = 0; i < len; i += 512)
+            {
+                p.process (out[0].data() + i, out[1].data() + i, std::min (512, len - i));
+                for (int b = 0; b < Engine::kBands; ++b) { mid = std::max (mid, p.takeBandReduction (b)); side = std::max (side, p.takeSideReduction (b)); }
+            }
+            const double tp = dB (std::max (truePeak (out[0]), truePeak (out[1])));
+            std::printf ("      sparing the %s: centre %.1f dB, sides %.1f dB, true peak %.3f dBTP\n", bias < 0 ? "centre" : "sides ", dB (1 - mid), dB (1 - side), tp);
+            check (tp <= -1.0 + 0.02 && (bias < 0 ? mid == 0.0f && side > 0.05f : side == 0.0f && mid > 0.05f),
+                   bias < 0 ? "sparing the centre: the bands never lower it, and the ceiling holds" : "sparing the sides: the bands never lower them, and the ceiling holds");
+        }
+
         auto left = loud;
         std::fill (left[1].begin(), left[1].end(), 0.0f);
         Engine c; c.prepare (sr, 4096); c.setCeiling (ceiling); c.setMidSide (true); c.setSelectivity (1.0f);
@@ -337,6 +354,20 @@ int main()
         l.process (s.data(), s.data(), (int) s.size());
         std::printf ("      EBU Tech 3341 case 1: %.2f / %.2f / %.2f LUFS\n", l.momentary.load(), l.shortTerm.load(), l.integrated.load());
         check (std::abs (l.integrated + 23.0f) < 0.1f && std::abs (l.shortTerm + 23.0f) < 0.1f && std::abs (l.momentary + 23.0f) < 0.1f, "1 kHz at -23 dBFS reads -23 LUFS");
+    }
+    {
+        // A limiter that takes 2 dB of loudness away, played by hand: the match reads it, whatever the music does.
+        LoudnessMatch m; m.prepare (sr);
+        auto music = ensemble (sr, 12, 0.5f);
+        Stereo quieter = music;
+        const float lost = std::pow (10.0f, -2.0f / 20.0f);
+        for (auto& ch : quieter) for (auto& v : ch) v *= lost;
+        m.process (music[0].data(), music[1].data(), quieter[0].data(), quieter[1].data(), (int) music[0].size());
+        std::printf ("      master 2 dB under its source: read as %.2f dB\n", dB (m.ratio.load()));
+        check (std::abs (dB (m.ratio.load()) + 2.0) < 0.05, "the loudness match reads what the limiter took");
+        std::vector<float> silence ((size_t) sr * 5, 0.0f);
+        m.process (silence.data(), silence.data(), silence.data(), silence.data(), (int) silence.size());
+        check (std::abs (dB (m.ratio.load()) + 2.0) < 0.05, "and keeps its reading through a silence");
     }
     std::printf ("\n%s\n", failures ? "FAILED" : "All good");
     return failures ? 1 : 0;

@@ -1,6 +1,7 @@
 #pragma once
 #include "GainSmoother.h"
 #include "Ring.h"
+#include "TruePeak.h"
 #include <atomic>
 #include <cmath>
 
@@ -51,15 +52,25 @@ private:
     2 dB here and leaves 3 dB to the limiter; a crest 1 dB over is clipped whole.
 
     The clip level follows the height of each crest, read ahead and smoothed, and
-    is flat around the crest itself.
+    is flat around the crest itself. With some softness the corner of the clip
+    becomes a curve: it starts under the level, as far as the softness says of
+    the height of the crest above it, and reaches the level where a hard clip
+    would. The crest ends at the same height either way, and a signal that
+    stays under the floor is never touched.
 
     The clipper works on what it removes. Near a crest the signal is oversampled
-    16 times, and between two points it is taken as a straight line: what stands
-    above the clip level is then made of straight pieces, and such a shape passes
-    through a low-pass filter exactly, corner by corner (each corner adds the
-    same curve, the band-limited ramp). So the harmonics that would fold back are
-    never made, whatever their order, and with nothing to clip the output is the
-    input, bit for bit. */
+    16 times, and between two points what is removed is taken as a straight
+    line. Such a shape passes through a low-pass filter exactly, corner by
+    corner (each corner adds the same curve, the band-limited ramp). So the
+    harmonics that would fold back are never made, whatever their order, and
+    with nothing to clip the output is the input, bit for bit.
+
+    Removing those harmonics lets the top of a clipped crest rise a little above
+    the level again: up to half a decibel on dense material, next to nothing on a
+    tone. The limiter takes it. (A second pass at the same level was tried: it
+    took a third of that rise, and brought folded harmonics up from -130 to
+    -70 dB, because it has to oversample a signal that the first pass has filled
+    up to the Nyquist frequency.) */
 class Clipper
 {
 public:
@@ -68,8 +79,8 @@ public:
 
     void prepare (double sampleRate)
     {
-        factor = sampleRate < 50000.0 ? 4 : sampleRate < 100000.0 ? 2 : 1;   // to read the crests
-        fine = sampleRate < 200000.0 ? 4 * factor : 2;                       // to clip them
+        fine = sampleRate < 50000.0 ? 16 : sampleRate < 100000.0 ? 8 : sampleRate < 200000.0 ? 4 : 2;
+        truePeak.prepare (sampleRate);
         const double pi = 3.14159265358979323846;
         const auto window = [] (double u) { return std::abs (u) >= 1.0 ? 0.0 : bessel (10.0 * std::sqrt (1.0 - u * u)) / bessel (10.0); };
         const auto sinc = [pi] (double x) { return std::abs (x) < 1.0e-9 ? 1.0 : std::sin (pi * x) / (pi * x); };
@@ -123,7 +134,7 @@ public:
         for (int c = 0; c < 2; ++c)
         {
             in[c].prepare (total + kTaps + 8);
-            over[c].assign ((size_t) ((ahead + 1) * factor), 0.0f);
+            height[c].assign ((size_t) ahead + 1, 0.0f);
         }
         reset();
     }
@@ -133,24 +144,23 @@ public:
         for (int c = 0; c < 2; ++c)
         {
             in[c].clear();
-            std::fill (over[c].begin(), over[c].end(), 0.0f);
-            std::fill (std::begin (removed[c]), std::end (removed[c]), 0.0);
-            for (int s = 0; s < 2; ++s) { above[c][s] = -1.0f; slope[c][s] = 0.0f; }
+            std::fill (height[c].begin(), height[c].end(), 0.0f);
             lastTop[c] = 0.0f;
         }
+        pass.reset();
         highest.reset();
         level.reset();
-        pos = overPos = outPos = 0;
+        pos = overPos = 0;
         loudAge = 1 << 30;
-        lastLevel = 0.0f;
-        open = false;
+        lastLevel = lastKnee = 0.0f;
     }
 
     int delay() const noexcept { return total; }
 
     /** One sample in, the sample of `delay()` ago out. `keep` is what is left of a
-        crest at full depth (1 = nothing clipped), `floor` the level never clipped under. */
-    void process (float& left, float& right, float keep, float floor) noexcept
+        crest at full depth (1 = nothing clipped), `floor` the level never clipped
+        under, `softness` goes from 0, a hard clip, to 1. */
+    void process (float& left, float& right, float keep, float floor, float softness) noexcept
     {
         float* io[2] = { &left, &right };
         if (++pos >= in[0].size) pos = 0;
@@ -161,66 +171,51 @@ public:
             if (std::abs (*io[c]) > quiet) loudAge = 0;
         }
 
-        // Oversample, kTaps / 2 samples late, and read the height of the signal.
+        // The height of the signal after the sample of kTaps / 2 ago: its true
+        // peak, so that the reading does not depend on where the samples fall.
         loudAge = std::min (loudAge, 1 << 29) + 1;
         const bool loud = keep < 1.0f && loudAge <= kTaps + 1;
         float top = 0.0f;
         for (int c = 0; c < 2; ++c)
         {
-            float* o = over[c].data() + (size_t) (overPos * factor);
-            if (! loud) { std::fill (o, o + factor, 0.0f); continue; }
-            const float* x = in[c].at (pos, kTaps - 1);
-            o[0] = x[kTaps / 2 - 1];
-            for (int p = 1; p < factor; ++p) o[p] = between (x, p * (fine / factor));
-            for (int p = 0; p < factor; ++p) top = std::max (top, std::abs (o[p]));
+            const float h = loud ? truePeak.between (in[c].at (pos, kTaps / 2 + TruePeak::kHalf - 1)) : 0.0f;
+            height[c][(size_t) overPos] = h;
+            top = std::max (top, h);
         }
-        if (++overPos > ahead) overPos = 0;   // now on the points read `ahead` ago
+        if (++overPos > ahead) overPos = 0;   // now on the sample read `ahead` ago
 
         // The clip level for those points. It is never under the floor, so where
-        // there is no crest nothing stands above it.
+        // there is no crest nothing stands above it. The curve starts `knee`
+        // under the level, and not so low that a quiet signal would reach it.
         const float crest = level.process (highest.process (top > floor ? std::min (top, kHighest) : 0.0f));
         const float now = crest > 0.0f ? std::max (floor, keep * crest) : floor;
-        const float from = lastLevel > 0.0f ? lastLevel : now;
+        const float knee = crest > 0.0f ? std::max (0.0f, std::min (softness * (crest - now), now - 0.45f * floor)) : 0.0f;
+        const float from = lastLevel > 0.0f ? lastLevel : now, fromKnee = lastKnee;
         lastLevel = now;
+        lastKnee = knee;
 
-        outPos = (outPos + 1) & kMask;
-        if (crest > 0.0f || open)
+        pass.outPos = (pass.outPos + 1) & kMask;
+        if (crest > 0.0f || pass.open)
         {
-            open = false;
+            pass.open = false;
             const int nextSlot = overPos == ahead ? 0 : overPos + 1;
+            const float start = std::min (from, now) - std::max (fromKnee, knee);   // of the curve
             for (int c = 0; c < 2; ++c)
             {
-                // The fine points are worked out only where the signal comes near the level.
-                float here = 0.0f, next = 0.0f;
-                for (int p = 0; p < factor; ++p)
-                {
-                    here = std::max (here, std::abs (over[c][(size_t) (overPos * factor + p)]));
-                    next = std::max (next, std::abs (over[c][(size_t) (nextSlot * factor + p)]));
-                }
-                const bool hot = std::max ({ lastTop[c], here, next }) > 0.7f * std::min (from, now);
+                // The fine points are worked out only where the signal comes near the curve.
+                const float here = height[c][(size_t) overPos], next = height[c][(size_t) nextSlot];
+                const bool hot = std::max ({ lastTop[c], here, next }) > 0.7f * start;
                 lastTop[c] = here;
-                if (! hot)
-                {
-                    for (int s = 0; s < 2; ++s) advance (c, s, 0, -1.0f, now);
-                    continue;
-                }
-                const float* x = in[c].at (pos, kTaps - 1 + ahead);
-                for (int p = 0; p < fine; ++p)
-                {
-                    const float v = p == 0 ? x[kTaps / 2 - 1] : between (x, p);
-                    const float at = from + (now - from) * (float) (p + 1) / (float) fine;
-                    advance (c, 0, p, v - at, at);    // over the top
-                    advance (c, 1, p, -v - at, at);   // under the bottom
-                }
+                shave (c, hot ? in[c].at (pos, kTaps - 1 + ahead) : nullptr, from, now, fromKnee, knee, keep);
             }
         }
-        else
-            for (int c = 0; c < 2; ++c) { above[c][0] = above[c][1] = -1.0f; lastTop[c] = 0.0f; }
+        else pass.rest();
 
         for (int c = 0; c < 2; ++c)
         {
-            double& r = removed[c][(outPos - kReach) & kMask];   // every corner that reaches it is in
-            *io[c] = r != 0.0 ? (float) ((double) *in[c].at (pos, total) - r) : *in[c].at (pos, total);
+            double& r = pass.removed[c][(pass.outPos - kReach) & kMask];   // every corner that reaches it is in
+            const float v = *in[c].at (pos, total);
+            *io[c] = r != 0.0 ? (float) ((double) v - r) : v;
             r = 0.0;
         }
     }
@@ -233,6 +228,32 @@ private:
     static constexpr int kSteps = 256;         // positions of a corner between two samples
     static constexpr int kMask = 127;          // samples being built, less one: more than 2 * kReach
 
+    /** What is being removed: [channel][over the top, under the bottom]. */
+    struct Pass
+    {
+        float above[2][2], cut[2][2], slope[2][2];   // at the last point: height above the start of the curve, what is removed, its slope
+        double removed[2][kMask + 1];
+        int outPos = 0;
+        bool open = false;
+
+        void rest() noexcept
+        {
+            for (int c = 0; c < 2; ++c)
+                for (int s = 0; s < 2; ++s) { above[c][s] = -1.0f; cut[c][s] = 0.0f; }
+        }
+        void reset() noexcept
+        {
+            rest();
+            for (int c = 0; c < 2; ++c)
+            {
+                slope[c][0] = slope[c][1] = 0.0f;
+                std::fill (std::begin (removed[c]), std::end (removed[c]), 0.0);
+            }
+            outPos = 0;
+            open = false;
+        }
+    };
+
     float between (const float* x, int phase) const noexcept
     {
         const float* h = up.data() + (size_t) (phase * kTaps);
@@ -241,25 +262,66 @@ private:
         return s;
     }
 
-    /** One more fine point, `here` above the level (s = 0) or under minus the level
-        (s = 1): the piece of line since the last point, and where it crosses the level. */
-    void advance (int c, int s, int point, float here, float at) noexcept
+    /** One sample further. `x` points at the kTaps samples around it, or is null
+        where the signal stays clear of the curve. */
+    void shave (int c, const float* x, float fromLevel, float level_, float fromKnee, float knee, float keep) noexcept
     {
-        const float before = above[c][s], sign = s == 0 ? 1.0f : -1.0f;
-        above[c][s] = here;
-        if (before <= 0.0f && here <= 0.0f && slope[c][s] == 0.0f) return;
-
-        const float line = (here - before) * (float) fine;
-        const float first = before > 0.0f ? line : 0.0f, then = here > 0.0f ? line : 0.0f;
-        if (first != slope[c][s]) addCorner (c, point - 1, 0.0f, sign * (first - slope[c][s]));
-        if (then != first) addCorner (c, point - 1, before / (before - here), sign * (then - first));
-        slope[c][s] = then;
-        if (here > 0.0f)
+        if (x == nullptr)
         {
-            open = true;
-            if (point == 0) removed[c][outPos] += (double) (sign * here);
-            const float depth = here / (here + at);
-            if (depth > meter.load (std::memory_order_relaxed)) meter.store (depth, std::memory_order_relaxed);
+            for (int s = 0; s < 2; ++s) advance (c, s, 0, -1.0f, 0.0f);
+            return;
+        }
+        for (int p = 0; p < fine; ++p)
+        {
+            const float v = p == 0 ? x[kTaps / 2 - 1] : between (x, p);
+            const float along = (float) (p + 1) / (float) fine;
+            // Where a crest stands a little higher than it was read, the level follows: never more than the depth.
+            const float at = std::max (fromLevel + (level_ - fromLevel) * along, keep * std::abs (v));
+            const float w = fromKnee + (knee - fromKnee) * along;
+            for (int s = 0; s < 2; ++s)
+            {
+                // Under at - w: untouched. Up to at + w: the curve. Beyond: held at the level.
+                const float beyond = (s == 0 ? v : -v) - at, above = beyond + w;
+                const float cut = above <= 0.0f ? 0.0f : beyond < w ? above * above / (4.0f * w) : beyond;
+                advance (c, s, p, above, cut);
+                if (cut > 0.0f)
+                {
+                    const float depth = cut / (beyond + at);
+                    if (depth > meter.load (std::memory_order_relaxed)) meter.store (depth, std::memory_order_relaxed);
+                }
+            }
+        }
+    }
+
+    /** One more fine point: the straight piece of what is removed since the last
+        point, with a corner where the signal crosses the start of the curve. */
+    void advance (int c, int s, int point, float above, float cut) noexcept
+    {
+        const float before = pass.above[c][s], cutBefore = pass.cut[c][s], sign = s == 0 ? 1.0f : -1.0f;
+        float& slope = pass.slope[c][s];
+        pass.above[c][s] = above;
+        pass.cut[c][s] = cut;
+        if (before <= 0.0f && above <= 0.0f && slope == 0.0f) return;
+
+        float start = 0.0f, then = 0.0f, crossing = -1.0f;
+        if (before > 0.0f && above > 0.0f) start = then = (cut - cutBefore) * (float) fine;
+        else if (before > 0.0f)
+        {
+            crossing = before / (before - above);
+            start = -cutBefore * (float) fine / crossing;
+        }
+        else if (above > 0.0f)
+        {
+            crossing = -before / (above - before);
+            then = cut * (float) fine / (1.0f - crossing);
+        }
+        if (start != slope) addCorner (c, point - 1, 0.0f, sign * (start - slope));
+        if (crossing >= 0.0f) addCorner (c, point - 1, crossing, sign * (then - start));
+        slope = then;
+        if (above > 0.0f)
+        {
+            pass.open = true;
+            if (point == 0) pass.removed[c][pass.outPos] += (double) (sign * cut);
         }
     }
 
@@ -267,14 +329,14 @@ private:
     void addCorner (int c, int point, float along, float change) noexcept
     {
         float place = ((float) point + along) / (float) fine;   // in samples, from -1 / fine up to 1
-        int sample = outPos;
+        int sample = pass.outPos;
         if (place < 0.0f) { place += 1.0f; sample = (sample - 1) & kMask; }
-        const float step = std::clamp (place, 0.0f, 1.0f) * (float) kSteps;
-        const int q = std::min ((int) step, kSteps - 1);
-        const float mix = step - (float) q;
+        const float where = std::clamp (place, 0.0f, 1.0f) * (float) kSteps;
+        const int q = std::min ((int) where, kSteps - 1);
+        const float mix = where - (float) q;
         const float* a = corner.data() + (size_t) (q * 2 * kReach);
         const float* b = a + 2 * kReach;
-        double* r = removed[c];
+        double* r = pass.removed[c];
         for (int i = 0; i < 2 * kReach; ++i)
             r[(sample - kReach + 1 + i) & kMask] += (double) (change * (a[i] + mix * (b[i] - a[i])));
     }
@@ -286,12 +348,12 @@ private:
         return sum;
     }
 
-    int factor = 4, fine = 16, ahead = 0, total = 0;
-    int pos = 0, overPos = 0, outPos = 0, loudAge = 1 << 30;
-    float lastLevel = 0.0f, above[2][2] {}, slope[2][2] {}, lastTop[2] {};
-    bool open = false;
-    double removed[2][kMask + 1] {};
-    std::vector<float> up, corner, over[2];
+    int fine = 16, ahead = 0, total = 0;
+    int pos = 0, overPos = 0, loudAge = 1 << 30;
+    float lastLevel = 0.0f, lastKnee = 0.0f, lastTop[2] {};
+    Pass pass;
+    std::vector<float> up, corner, height[2];
+    TruePeak truePeak;
     Ring in[2];
     SlidingMax highest;
     GainSmoother level;

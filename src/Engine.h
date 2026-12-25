@@ -6,6 +6,7 @@
 #include "TruePeak.h"
 #include <array>
 #include <atomic>
+#include <cstdint>
 #include <memory>
 #include <vector>
 
@@ -21,7 +22,10 @@ namespace limiter
        are two parts, lowered separately.
     3. output = delayed input - sum (reduction x band): with no reduction the
        output is the input, bit for bit.
-    4. A wideband true-peak stage catches what is left. */
+    4. A wideband true-peak stage catches what is left.
+
+    The bank is the costly part, and it is only needed around a peak and while a
+    band is still lowered: the rest of the time it does not run. */
 class Engine
 {
 public:
@@ -40,9 +44,14 @@ public:
     void setSelectivity (float amount) noexcept { selectivity = amount; }
     /** What the clipper leaves of a crest at most: 1 = off, 0.5 = up to 6 dB clipped. */
     void setClip (float keep) noexcept          { clipTarget = keep; }
+    /** 0 = a hard clip, 1 = a curve as deep under the clip level as the crest is over it. */
+    void setClipSoftness (float amount) noexcept { clipSoftness = amount; }
     /** Off: a band loses the same on both channels. On: its middle and its sides
         each lose according to their own share of the peak. */
     void setMidSide (bool on) noexcept          { midSide = on; }
+    /** In mid/side, which part to spare: -1 = the middle is never lowered by the
+        bands, 0 = each takes its share, +1 = the sides are never lowered. */
+    void setMidSideBias (float bias) noexcept   { midSideBias = bias; }
 
     /** In place, any block size up to maxBlock. The returned pointers hold the
         input before and after the gain, aligned with the output. */
@@ -58,6 +67,7 @@ public:
 
 private:
     static constexpr float kMaxSelective = 0.5f;   // a band never loses more than 6 dB to selectivity
+    static constexpr uint32_t kAllBands = (1u << kBands) - 1;
 
     void designBands();
     void startBlock() noexcept;
@@ -77,7 +87,13 @@ private:
     std::vector<float> bandBlock;    // [sample][channel][band], the block being read
     std::vector<float> nextBlock;    // the same, being computed
     std::vector<float> bandRing;     // [sample][channel][band], delayed by the look-ahead
-    int bandRingPos = 0;
+    int bandRingPos = 0, emptySlots = 0;
+    uint32_t blockBands = 0, nextBands = 0, wantedBands = 0;   // bands held by bandBlock and nextBlock; being computed
+
+    std::array<Ring, 2> peaks;       // true peak after each sample of `wet`, read as it comes in; -1: not read
+    int overAge = 1 << 30;           // samples since a peak above the ceiling came in
+    int restAge = 0;                 // samples since a band was last lowered
+    int restSpan = 0;                // after which the smoothers hold nothing
 
     std::array<ReleaseState, kParts> release;
     std::array<GainSmoother, kParts> smoother;
@@ -85,13 +101,15 @@ private:
     TruePeak truePeak;
 
     int stagePos = 0, stageSize = 0, stageHold = 0;
-    std::array<float, 2> stagePrev {}, bankPrev {};
+    std::array<float, 2> stagePrev {};
     int loudAge = 1 << 30, stageLoudAge = 1 << 30;
+    int plainAge = 0;                // samples since the bands last took something
     ReleaseState wideRelease;
     GainSmoother wideSmoother;
 
     float gain = 1.0f, clip = 1.0f;
-    std::atomic<float> gainTarget { 1.0f }, ceiling { 0.891f }, selectivity { 0.6f }, clipTarget { 1.0f };
+    std::atomic<float> gainTarget { 1.0f }, ceiling { 0.891f }, selectivity { 0.6f }, clipTarget { 1.0f }, clipSoftness { 0.0f };
+    std::atomic<float> midSideBias { 0.0f };
     std::atomic<bool> midSide { false };
     std::vector<float> outOriginal[2], outDriven[2];
     std::array<std::atomic<float>, kParts> bandMeter {};

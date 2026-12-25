@@ -8,6 +8,7 @@ class LimiterLook : public juce::LookAndFeel_V4
 public:
     LimiterLook();
     void drawRotarySlider (juce::Graphics&, int, int, int, int, float, float, float, juce::Slider&) override;
+    void drawLinearSlider (juce::Graphics&, int, int, int, int, float, float, float, juce::Slider::SliderStyle, juce::Slider&) override;
     void drawToggleButton (juce::Graphics&, juce::ToggleButton&, bool, bool) override;
     juce::Label* createSliderTextBox (juce::Slider&) override;
     juce::Slider::SliderLayout getSliderLayout (juce::Slider&) override;
@@ -96,6 +97,11 @@ private:
         juce::Label name, hint;
         std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> link;
     };
+    struct Fine   // a small setting under a knob
+    {
+        juce::Slider slider;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> link;
+    };
 
     LimiterProcessor& processor;
     LimiterLook look;
@@ -106,6 +112,8 @@ private:
     juce::ToggleButton equal, midSide;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> midSideLink;
     std::array<Knob, 4> knobs;
+    Fine softness, spared;
+    juce::Label softnessName;
     juce::TooltipWindow tooltips { this, 600 };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (LimiterEditor)

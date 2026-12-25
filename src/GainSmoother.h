@@ -87,6 +87,7 @@ private:
     two crests of the same wave, which is distortion. */
 struct ReleaseState
 {
+    static constexpr float kFaint = 1.0e-3f;
     float now = 0.0f, slow = 0.0f;
     float fastDecay = 0.999f, slowRise = 0.0001f, slowDecay = 0.9999f;
     int hold = 0, waiting = 0;
@@ -105,7 +106,10 @@ struct ReleaseState
     void decay() noexcept
     {
         if (now <= 0.0f && slow <= 0.0f) return;
-        slow = now > slow ? slow + (now - slow) * slowRise : slow * slowDecay;
+        // Under kFaint (less than a hundredth of a decibel) the slow return has
+        // nothing left to protect: it ends at the fast pace, and the filter bank,
+        // which runs as long as a band is lowered, can stop seconds earlier.
+        slow = now > slow ? slow + (now - slow) * slowRise : slow * (now < kFaint ? fastDecay : slowDecay);
         if (waiting > 0) { --waiting; return; }
         now = std::max (now * fastDecay, 0.75f * slow);
         if (now < 1.0e-5f) now = slow = 0.0f;

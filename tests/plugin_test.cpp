@@ -45,7 +45,10 @@ int main (int argc, char** argv)
     }
 
     auto set = [&] (const char* id, float v) { auto* q = p.state.getParameter (id); q->setValueNotifyingHost (q->convertTo0to1 (v)); };
-    set ("gain", 4.0f); set ("ceiling", -1.0f); set ("selectivity", 70.0f); set ("clip", 1.5f); set ("midside", 1.0f);
+    set ("gain", 4.0f); set ("ceiling", -1.0f); set ("selectivity", 70.0f); set ("clip", 1.5f); set ("clipsoft", 40.0f);
+    set ("midside", 1.0f); set ("msbias", 60.0f);
+    check (p.state.getParameter ("msbias")->getCurrentValueAsText() == juce::String::fromUTF8 ("Côtés 60 %")
+           && std::abs (p.state.getParameter ("msbias")->getValueForText ("Centre 50 %") - 0.25f) < 1.0e-4f, "the spared part reads as centre or sides");
     check (p.state.getParameter ("ceiling")->getCurrentValueAsText() == "-1,0 dB", "values read in French");
     check (std::abs (p.state.getParameter ("ceiling")->getValueForText ("-0,3 dB") - 0.95f) < 1.0e-4f, "a value typed with a comma is understood");
 
@@ -71,6 +74,30 @@ int main (int argc, char** argv)
     std::printf ("      driven to %.1f dB, out at %.2f dB\n", juce::Decibels::gainToDecibels (top), juce::Decibels::gainToDecibels (out));
     check (top > 1.0f && out <= juce::Decibels::decibelsToGain (-1.0f) + 1.0e-6f, "the ceiling holds");
 
+    {
+        // Equal level: master and original at the same loudness, and neither is turned up.
+        p.equalLevel = true;
+        limiter::Loudness heard[2];
+        float top[2] {};
+        for (int mode = 0; mode < 2; ++mode)
+        {
+            heard[mode].prepare (rate);
+            p.listen = mode == 0 ? LimiterProcessor::master : LimiterProcessor::original;
+            for (int i = 0; i < 900; ++i)
+            {
+                music (b, t, rate);
+                p.processBlock (b, midi);
+                if (i >= 500) { heard[mode].process (b.getReadPointer (0), b.getReadPointer (1), 512); top[mode] = juce::jmax (top[mode], b.getMagnitude (0, 512)); }
+            }
+        }
+        std::printf ("      equal level: master %.2f LUFS, original %.2f LUFS\n", heard[0].integrated.load(), heard[1].integrated.load());
+        check (std::abs (heard[0].integrated.load() - heard[1].integrated.load()) < 0.3f, "equal level: master and original play at the same loudness");
+        check (top[0] < juce::Decibels::decibelsToGain (-1.0f) && top[1] <= 0.9f, "the louder one is turned down, the other is left as it is");
+        p.equalLevel = false;
+        p.listen = LimiterProcessor::master;
+        for (int i = 0; i < 4; ++i) { music (b, t, rate); p.processBlock (b, midi); }
+    }
+
     p.listen = LimiterProcessor::delta;
     for (int i = 0; i < 100; ++i) { music (b, t, rate); p.processBlock (b, midi); removed = juce::jmax (removed, b.getMagnitude (0, 512)); }
     check (removed > 0.01f && removed < 0.8f, "delta plays only what is removed");
@@ -85,7 +112,8 @@ int main (int argc, char** argv)
     LimiterProcessor q;
     q.setStateInformation (saved.getData(), (int) saved.getSize());
     check (std::abs (q.state.getRawParameterValue ("gain")->load() - 4.0f) < 0.01f && q.listen == LimiterProcessor::master
-           && std::abs (q.state.getRawParameterValue ("clip")->load() - 1.5f) < 0.01f && q.state.getRawParameterValue ("midside")->load() > 0.5f,
+           && std::abs (q.state.getRawParameterValue ("clip")->load() - 1.5f) < 0.01f && q.state.getRawParameterValue ("midside")->load() > 0.5f
+           && std::abs (q.state.getRawParameterValue ("clipsoft")->load() - 40.0f) < 0.01f && std::abs (q.state.getRawParameterValue ("msbias")->load() - 60.0f) < 0.01f,
            "settings are saved, the listening choice is not");
 
     base.reset();

@@ -7,12 +7,10 @@
 
 namespace limiter
 {
-/** ITU-R BS.1770 / EBU R128 loudness of a stereo signal: momentary, short-term
-    and gated integrated. */
-class Loudness
+/** The K weighting of ITU-R BS.1770: a high shelf, then a high-pass. */
+struct KWeighting
 {
-public:
-    static constexpr float kSilence = -100.0f;
+    struct Channel { double s1 = 0, s2 = 0, h1 = 0, h2 = 0; };
 
     void prepare (double rate)
     {
@@ -29,6 +27,39 @@ public:
             const double a0 = 1.0 + k / q + k * k;
             highpass = { 1.0, -2.0, 1.0, 2.0 * (k * k - 1.0) / a0, (1.0 - k / q + k * k) / a0 };
         }
+    }
+
+    double run (Channel& c, double x) const noexcept
+    {
+        const double y = shelf.b0 * x + c.s1;
+        c.s1 = shelf.b1 * x - shelf.a1 * y + c.s2;
+        c.s2 = shelf.b2 * x - shelf.a2 * y;
+        const double z = highpass.b0 * y + c.h1;
+        c.h1 = highpass.b1 * y - highpass.a1 * z + c.h2;
+        c.h2 = highpass.b2 * y - highpass.a2 * z;
+        return z;
+    }
+
+    static void settle (Channel& c) noexcept   // keeps a silent filter out of denormal numbers
+    {
+        for (double* v : { &c.s1, &c.s2, &c.h1, &c.h2 }) if (std::abs (*v) < 1.0e-20) *v = 0.0;
+    }
+
+private:
+    struct Coeff { double b0, b1, b2, a1, a2; };
+    Coeff shelf {}, highpass {};
+};
+
+/** ITU-R BS.1770 / EBU R128 loudness of a stereo signal: momentary, short-term
+    and gated integrated. */
+class Loudness
+{
+public:
+    static constexpr float kSilence = -100.0f;
+
+    void prepare (double rate)
+    {
+        weighting.prepare (rate);
         hop = std::max (1, (int) std::lround (rate * 0.1));
         reset();
     }
@@ -48,7 +79,7 @@ public:
         if (resetWanted.exchange (false)) reset();
         for (int i = 0; i < n; ++i)
         {
-            const double a = run (state[0], l[i]), b = run (state[1], r[i]);
+            const double a = weighting.run (state[0], l[i]), b = weighting.run (state[1], r[i]);
             sum += a * a + b * b;
             if (++inHop == hop) endHop();
         }
@@ -59,20 +90,6 @@ public:
     std::atomic<float> momentary { kSilence }, shortTerm { kSilence }, integrated { kSilence };
 
 private:
-    struct Coeff { double b0, b1, b2, a1, a2; };
-    struct Channel { double s1 = 0, s2 = 0, h1 = 0, h2 = 0; };
-
-    double run (Channel& c, double x) const noexcept
-    {
-        const double y = shelf.b0 * x + c.s1;
-        c.s1 = shelf.b1 * x - shelf.a1 * y + c.s2;
-        c.s2 = shelf.b2 * x - shelf.a2 * y;
-        const double z = highpass.b0 * y + c.h1;
-        c.h1 = highpass.b1 * y - highpass.a1 * z + c.h2;
-        c.h2 = highpass.b2 * y - highpass.a2 * z;
-        return z;
-    }
-
     static float toLufs (double power) noexcept { return power > 1.0e-10 ? (float) (-0.691 + 10.0 * std::log10 (power)) : kSilence; }
 
     double mean (int count) const noexcept
@@ -89,8 +106,7 @@ private:
         filled = std::min (30, filled + 1);
         sum = 0.0;
         inHop = 0;
-        for (auto& c : state)
-            for (double* v : { &c.s1, &c.s2, &c.h1, &c.h2 }) if (std::abs (*v) < 1.0e-20) *v = 0.0;
+        for (auto& c : state) KWeighting::settle (c);
         if (filled >= 4)
         {
             const float m = toLufs (mean (4));
@@ -118,12 +134,63 @@ private:
     }
 
     static constexpr int kBins = 1600;   // 0.05 LU from -70 to +10
-    Coeff shelf {}, highpass {};
-    std::array<Channel, 2> state;
+    KWeighting weighting;
+    std::array<KWeighting::Channel, 2> state;
     std::array<double, 30> steps {};
     std::array<long long, kBins> counts {};
     int hop = 4800, filled = 0, stepPos = 0, inHop = 0;
     double sum = 0.0;
     std::atomic<bool> resetWanted { false };
+};
+
+/** How loud the master is next to the signal it was made from, over the last
+    seconds and as the ear weighs it: what a comparison at equal loudness has to
+    make up for. The two are read together, so the figure follows what the
+    limiter does and not the music. */
+class LoudnessMatch
+{
+public:
+    void prepare (double rate)
+    {
+        weighting.prepare (rate);
+        step = 1.0 - std::exp (-1.0 / (3.0 * rate));
+        hop = std::max (1, (int) std::lround (rate * 0.1));
+        reset();
+    }
+
+    void reset() noexcept
+    {
+        for (auto& c : state) c = {};
+        before = after = 0.0;
+        inHop = 0;
+        ratio = 1.0f;
+    }
+
+    /** `before`: what enters the limiter. `after`: the master. Same instants. */
+    void process (const float* beforeL, const float* beforeR, const float* afterL, const float* afterR, int n) noexcept
+    {
+        for (int i = 0; i < n; ++i)
+        {
+            const double a = weighting.run (state[0], beforeL[i]), b = weighting.run (state[1], beforeR[i]);
+            const double c = weighting.run (state[2], afterL[i]),  d = weighting.run (state[3], afterR[i]);
+            before += (a * a + b * b - before) * step;
+            after  += (c * c + d * d - after) * step;
+            if (++inHop == hop)
+            {
+                inHop = 0;
+                for (auto& s : state) KWeighting::settle (s);
+                if (before > 1.0e-9) ratio = (float) std::sqrt (after / before);   // else silence: keep the last figure
+            }
+        }
+    }
+
+    /** Master over source, as an amplitude: under 1 when the limiter took loudness away. */
+    std::atomic<float> ratio { 1.0f };
+
+private:
+    KWeighting weighting;
+    std::array<KWeighting::Channel, 4> state;
+    double before = 0.0, after = 0.0, step = 0.0;
+    int hop = 4800, inHop = 0;
 };
 }

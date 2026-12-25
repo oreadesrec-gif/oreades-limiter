@@ -46,6 +46,7 @@ void Engine::prepare (double sampleRate, int maxBlock)
         smoother[(size_t) j].prepare (hold, look - (hold - 1));
         release[(size_t) j].prepare (sampleRate, std::clamp (12.0 / hz, 0.06, 0.18));
     }
+    restSpan = 2 * look + 8;   // longer than any smoother keeps a value
     wideSmoother.prepare (stageHold, 0);
     wideRelease.prepare (sampleRate, 0.09);
 
@@ -59,6 +60,7 @@ void Engine::prepare (double sampleRate, int maxBlock)
         dry[(size_t) c].prepare (ringSize);
         pre[(size_t) c].prepare (ringSize);
         wet[(size_t) c].prepare (ringSize);
+        peaks[(size_t) c].prepare (ringSize);
         stage[(size_t) c].prepare (stageSize);
         outOriginal[c].assign ((size_t) std::max (1, maxBlock), 0.0f);
         outDriven[c] = outOriginal[c];
@@ -71,7 +73,7 @@ void Engine::prepare (double sampleRate, int maxBlock)
 
 void Engine::reset() noexcept
 {
-    for (int c = 0; c < 2; ++c) { dry[(size_t) c].clear(); pre[(size_t) c].clear(); wet[(size_t) c].clear(); stage[(size_t) c].clear(); }
+    for (int c = 0; c < 2; ++c) { dry[(size_t) c].clear(); pre[(size_t) c].clear(); wet[(size_t) c].clear(); stage[(size_t) c].clear(); peaks[(size_t) c].clear(); }
     clipper.reset();
     std::fill (bandBlock.begin(), bandBlock.end(), 0.0f);
     std::fill (nextBlock.begin(), nextBlock.end(), 0.0f);
@@ -82,8 +84,12 @@ void Engine::reset() noexcept
     wideSmoother.reset();
     unitsDone = kBands + 1;   // nothing to transform before the first full block
     pos = blockPos = bandRingPos = stagePos = 0;
-    stagePrev = bankPrev = {};
-    loudAge = stageLoudAge = 1 << 30;
+    blockBands = nextBands = wantedBands = 0;
+    emptySlots = look;
+    restAge = restSpan;
+    stagePrev = {};
+    loudAge = stageLoudAge = overAge = 1 << 30;
+    plainAge = 0;
     gain = gainTarget;
     clip = clipTarget;
 }
@@ -131,6 +137,7 @@ void Engine::runUnit (int unit) noexcept
         return;
     }
     const int b = unit - 1;
+    if ((wantedBands >> b & 1u) == 0) return;
     const int firstValid = fftSize - half - block;
     const float* h = response[(size_t) b].data();
     for (int k = 0; k < fftSize; ++k)
@@ -146,9 +153,30 @@ void Engine::runUnit (int unit) noexcept
     }
 }
 
+/** Which bands will be needed when the block that starts now is read?
+    All of them if a peak above the ceiling is in it, close to it, or not shared
+    out yet: every peak that can reach this block has come in already. Otherwise
+    only the bands still being lowered, and none when the limiter is at rest. */
 void Engine::startBlock() noexcept
 {
     std::swap (bandBlock, nextBlock);
+    std::swap (blockBands, nextBands);
+
+    uint32_t wanted = 0;
+    if (overAge <= half + 3 * block) wanted = kAllBands;
+    else
+        for (int b = 0; b < kBands; ++b)
+            if (release[(size_t) b].now > 0.0f || release[(size_t) (kBands + b)].now > 0.0f) wanted |= 1u << b;
+
+    // A band left out must not keep the values of an earlier block.
+    if (const uint32_t stale = nextBands & ~wanted)
+        for (int b = 0; b < kBands; ++b)
+            if (stale >> b & 1u)
+                for (int n = 0; n < 2 * block; ++n) nextBlock[(size_t) (n * kBands + b)] = 0.0f;
+
+    nextBands = wantedBands = wanted;
+    unitsDone = kBands + 1;
+    if (wanted == 0) return;
     const float* l = wet[0].at (pos, fftSize - 1);
     const float* r = wet[1].at (pos, fftSize - 1);
     std::copy (l, l + fftSize, specRe.data());
@@ -174,6 +202,8 @@ void Engine::share (int channel, float value, const float* bands, float peak, fl
     const float aim = (target + (1.0f - amount) * (peak - target)) / ratio;
     const bool separate = midSide.load (std::memory_order_relaxed);
     const int count = separate ? kParts : kBands;
+    const float bias = separate ? std::clamp (midSideBias.load (std::memory_order_relaxed), -1.0f, 1.0f) : 0.0f;
+    const float willing[2] = { 1.0f - std::max (0.0f, -bias), 1.0f - std::max (0.0f, bias) };   // middle, sides
 
     const float* own = bands + channel * kBands;
     const float* other = bands + (1 - channel) * kBands;
@@ -206,7 +236,7 @@ void Engine::share (int channel, float value, const float* bands, float peak, fl
         float want[kParts], soft[kParts], power = 0.0f, given = 0.0f;
         for (int j = 0; j < count; ++j)
         {
-            want[j] = part[j] > 0.0f && room[j] > 0.0f ? part[j] : 0.0f;
+            want[j] = part[j] > 0.0f && room[j] > 0.0f ? part[j] * willing[j < kBands ? 0 : 1] : 0.0f;
             power += want[j] * part[j];
         }
         if (power < 1.0e-12f) break;
@@ -241,6 +271,7 @@ Engine::Output Engine::process (float* left, float* right, int numSamples) noexc
     const float gainStep = (goal - gain) / (float) std::max (1, numSamples);
     const float clipGoal = clipTarget.load (std::memory_order_relaxed);
     const float clipStep = (clipGoal - clip) / (float) std::max (1, numSamples);
+    const float softness = std::clamp (clipSoftness.load (std::memory_order_relaxed), 0.0f, 1.0f);
     const int stageDelay = TruePeak::kHalf + wideSmoother.delay();
 
     for (int i = 0; i < numSamples; ++i)
@@ -257,34 +288,55 @@ Engine::Output Engine::process (float* left, float* right, int numSamples) noexc
             driven[c] = v * gain;
             pre[(size_t) c].write (pos, driven[c]);
         }
-        clipper.process (driven[0], driven[1], clip, target);   // out: clipper.delay() late
+        clipper.process (driven[0], driven[1], clip, target, softness);   // out: clipper.delay() late
         for (int c = 0; c < 2; ++c) wet[(size_t) c].write (pos, driven[c]);
+
+        // --- true peak after each sample, read as it comes in: TruePeak::kHalf
+        // samples late, and long before the bands of that instant are needed
+        for (int c = 0; c < 2; ++c)
+            if (std::abs (driven[c]) > quiet) loudAge = 0;
+        loudAge = std::min (loudAge, 1 << 29) + 1;
+        overAge = std::min (overAge, 1 << 29) + 1;
+        for (int c = 0; c < 2; ++c)
+        {
+            float next = -1.0f;
+            if (loudAge <= TruePeak::kTaps + 2)
+            {
+                next = truePeak.between (wet[(size_t) c].at (pos, TruePeak::kTaps - 1));
+                if (next > ceil) overAge = 0;
+            }
+            peaks[(size_t) c].write (pos, next);
+        }
 
         // --- bands: which ones make this peak?
         const float* bands = bandBlock.data() + (size_t) (blockPos * 2 * kBands);
-        for (auto& r : release) r.decay();
-
-        for (int c = 0; c < 2; ++c)   // TruePeak::kHalf samples ahead of the instant being judged
-            if (std::abs (*wet[(size_t) c].at (pos, bankDelay - TruePeak::kHalf)) > quiet) loudAge = 0;
-        loudAge = std::min (loudAge, 1 << 29) + 1;
-        if (loudAge <= TruePeak::kTaps + 2)
+        const bool awake = restAge < restSpan;   // else every reduction is zero and stays there
+        if (awake) for (auto& r : release) r.decay();
+        for (int c = 0; c < 2; ++c)
         {
-            for (int c = 0; c < 2; ++c)
+            const float* read = peaks[(size_t) c].at (pos, bankDelay - TruePeak::kHalf + 1);   // before and after the sample
+            if (read[1] < 0.0f) continue;
+            const float peak = std::max (read[0], read[1]);
+            if (peak > ceil && blockBands == kAllBands)
             {
-                const float next = truePeak.between (wet[(size_t) c].at (pos, bankDelay + TruePeak::kHalf - 1));
-                const float peak = std::max (next, bankPrev[(size_t) c]);
-                bankPrev[(size_t) c] = next;
-                if (peak > ceil) share (c, *wet[(size_t) c].at (pos, bankDelay), bands, peak, target);
+                share (c, *wet[(size_t) c].at (pos, bankDelay), bands, peak, target);
+                restAge = 0;
             }
         }
-        else bankPrev = {};
 
         bool busy = false;
-        for (int j = 0; j < kParts; ++j)
+        if (awake || restAge == 0)
         {
-            const float d = smoother[(size_t) j].process (release[(size_t) j].now);
-            reduction[(size_t) j] = d;
-            if (d > 0.0f) { busy = true; raise (bandMeter[(size_t) j], d); }
+            bool lowered = false;
+            for (int j = 0; j < kParts; ++j)
+            {
+                const auto& r = release[(size_t) j];
+                lowered |= r.now > 0.0f;
+                const float d = smoother[(size_t) j].process (r.now);
+                reduction[(size_t) j] = d;
+                if (d > 0.0f) { busy = true; raise (bandMeter[(size_t) j], d); }
+            }
+            restAge = lowered || busy ? 0 : restAge + 1;
         }
 
         float* slot = bandRing.data() + (size_t) (bandRingPos * 2 * kBands);
@@ -304,18 +356,27 @@ Engine::Output Engine::process (float* left, float* right, int numSamples) noexc
             stage[(size_t) c].write (stagePos, v);
             if (std::abs (v) > quiet) stageLoudAge = 0;
         }
-        std::memcpy (slot, bands, sizeof (float) * 2 * kBands);
+        plainAge = busy ? 0 : std::min (plainAge, 1 << 29) + 1;
+        if (blockBands != 0 || emptySlots < look)   // else the ring holds nothing, and nothing comes in
+        {
+            std::memcpy (slot, bands, sizeof (float) * 2 * kBands);
+            emptySlots = blockBands != 0 ? 0 : emptySlots + 1;
+        }
         if (++bandRingPos >= look) bandRingPos = 0;
 
         // --- wideband true-peak stage
         wideRelease.decay();
+        // Where the bands took nothing, this stage sees the signal the peaks were
+        // read from on the way in: the same readings serve again.
         stageLoudAge = std::min (stageLoudAge, 1 << 29) + 1;
-        if (stageLoudAge <= TruePeak::kTaps + 2)
+        const bool plain = plainAge >= TruePeak::kTaps;
+        if (plain ? *peaks[0].at (pos, bankDelay + look) >= 0.0f : stageLoudAge <= TruePeak::kTaps + 2)
         {
             float peak = 0.0f;
             for (int c = 0; c < 2; ++c)
             {
-                const float next = truePeak.between (stage[(size_t) c].at (stagePos, TruePeak::kTaps - 1));
+                const float next = plain ? *peaks[(size_t) c].at (pos, bankDelay + look)
+                                         : truePeak.between (stage[(size_t) c].at (stagePos, TruePeak::kTaps - 1));
                 peak = std::max ({ peak, next, stagePrev[(size_t) c] });
                 stagePrev[(size_t) c] = next;
             }
