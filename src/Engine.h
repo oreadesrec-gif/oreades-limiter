@@ -64,6 +64,14 @@ public:
 
     float bandCentre (int band) const noexcept { return (float) centres[(size_t) band]; }
 
+    /** The display readings are taken before the samples they concern come out:
+        by how many samples, for each stage. */
+    struct Leads { int clip, bands, wide; };
+    Leads meterLeads() const noexcept
+    {
+        return { totalLatency - (clipper.delay() - Clipper::kReach), totalLatency - clipper.delay() - bankDelay - look, 0 };
+    }
+
     // Largest reductions (0..1) since the last call. For the display.
     float takeBandReduction (int band) noexcept { return bandMeter[(size_t) band].exchange (0.0f, std::memory_order_relaxed); }
     float takeSideReduction (int band) noexcept { return bandMeter[(size_t) (kBands + band)].exchange (0.0f, std::memory_order_relaxed); }

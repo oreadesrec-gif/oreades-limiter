@@ -1,13 +1,13 @@
 # Oreades Limiter
 
-Limiteur de mastering VST3 qui baisse d'abord les fréquences responsables de chaque crête, au lieu de tout le signal. Version 0.7. Le plugin et l'outil de rendu sont en anglais ; les réglages ci-dessous portent leurs noms à l'écran.
+Limiteur de mastering VST3 qui baisse d'abord les fréquences responsables de chaque crête, au lieu de tout le signal. Version 0.8. Le plugin et l'outil de rendu sont en anglais ; les réglages ci-dessous portent leurs noms à l'écran.
 
 ## Installer
 
 1. Onglet **Actions**, dernière compilation réussie, télécharger `Oreades-Limiter-VST3-Windows` (il faut être connecté à GitHub).
 2. Décompresser et copier `Oreades Limiter.vst3` dans `C:\Program Files\Common Files\VST3`, Pyramix fermé.
 
-Au même endroit, `Oreades-Render-Windows` contient `oreades-render.exe`, qui applique le limiteur à un fichier WAV sans passer par Pyramix (voir plus bas).
+Au même endroit, `Oreades-File-Limiter-Windows` contient `Oreades File Limiter.exe`, l'application sur fichier (voir plus bas), et `Oreades-Render-Windows` contient `oreades-render.exe`, qui applique le limiteur à un fichier WAV sans passer par Pyramix (voir plus bas).
 
 ## Réglages
 
@@ -71,6 +71,20 @@ Retour après une crête isolée : une attaque d'une demi-milliseconde, 3 dB au-
 | Large bande seul (sélectivité 0 %) | plus de 500 ms, -20 dB | 22 ms, -46 dB | 6 ms, rien |
 
 Pour comparaison, un creux de gain large bande ajusté à la crête avec 0,3 ms de marge, comme le décrit le manuel de Peak Tamer (simulé, pas leur logiciel) : 0,7 ms, rien au-delà. Le même creux sur une note grave tenue avec un aigu dessus laisse des résidus à -5 dB autour de l'aigu ; le limiteur, -111 dB, quel que soit le retour choisi. Toutes les mesures de distorsion de cette page sont identiques dans les trois cas.
+
+## L'application sur fichier
+
+`Oreades File Limiter` est le même limiteur, appliqué à un fichier WAV entier, avec le fichier sous les yeux. Elle se lance sans installation.
+
+1. **Open...** ou glisser un fichier dans la fenêtre. Le fichier est lu une fois : forme d'onde, crête vraie, sonie intégrée, plage de sonie.
+2. Les deux lignes orange sont le plafond. Ce qui les dépasse, en orange, est ce que le limiteur aura à traiter ; cela bouge avec **Gain** et **Ceiling**, sans rien calculer. Sous les chiffres, une phrase dit combien de crêtes dépassent, pendant combien de temps, et de combien.
+3. **Process** écrit le master à côté du fichier (`nom.master.wav`), avec un rapport en texte (`nom.master.txt`) qui contient les réglages, les chiffres et la liste complète des interventions. **Delta file** écrit aussi ce qui a été retiré.
+4. Le master se dessine par-dessus le fichier, et en dessous ce que chaque étage a retiré. La liste à droite donne chaque intervention : instant, durée, dépassement, et ce qu'ont pris l'écrêteur, les bandes (avec leur fréquence) et l'étage large bande. Un clic sur une ligne y amène la forme d'onde ; un clic sur un titre de colonne trie.
+5. **Loudness range** applique la plage de sonie cible décrite plus bas.
+
+Dans la forme d'onde : molette pour zoomer, glisser pour se déplacer, double-clic pour tout revoir. Dès qu'un réglage bouge, les résultats de l'ancien réglage sont retirés de l'écran. Une intervention est un passage où un étage retire au moins 0,1 dB ; en dessous, c'est la fin d'un retour.
+
+L'écoute (avant, après, delta) n'est pas encore dans l'application.
 
 ## Rendre un fichier
 

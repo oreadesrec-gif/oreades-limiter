@@ -1,18 +1,7 @@
 #pragma once
 #include "PluginProcessor.h"
-#include "Theme.h"
+#include "Look.h"
 #include "Fft.h"
-
-class LimiterLook : public juce::LookAndFeel_V4
-{
-public:
-    LimiterLook();
-    void drawRotarySlider (juce::Graphics&, int, int, int, int, float, float, float, juce::Slider&) override;
-    void drawLinearSlider (juce::Graphics&, int, int, int, int, float, float, float, juce::Slider::SliderStyle, juce::Slider&) override;
-    void drawToggleButton (juce::Graphics&, juce::ToggleButton&, bool, bool) override;
-    juce::Label* createSliderTextBox (juce::Slider&) override;
-    juce::Slider::SliderLayout getSliderLayout (juce::Slider&) override;
-};
 
 /** Spectrum entering the limiter, and what is being taken from it. */
 class SpectrumView : public juce::Component

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(OreadesLimiter VERSION 0.7.0 LANGUAGES C CXX)
+project(OreadesLimiter VERSION 0.8.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -44,7 +44,7 @@ juce_add_plugin(OreadesLimiter
     VST3_CATEGORIES Fx Mastering Dynamics
     COPY_PLUGIN_AFTER_BUILD FALSE)
 
-target_sources(OreadesLimiter PRIVATE src/PluginProcessor.cpp src/PluginEditor.cpp)
+target_sources(OreadesLimiter PRIVATE src/PluginProcessor.cpp src/PluginEditor.cpp src/Look.cpp)
 
 target_compile_definitions(OreadesLimiter PUBLIC
     JUCE_WEB_BROWSER=0
@@ -69,10 +69,39 @@ add_test(NAME engine_test COMMAND engine_test)
 add_executable(distortion tests/distortion.cpp)
 target_link_libraries(distortion PRIVATE limiter_engine)
 
-# The limiter on a WAV file, without a host: master, delta and figures.
+# The limiter on a whole file: shared by the command-line tool and the application. No JUCE.
+add_library(limiter_offline STATIC src/offline/Offline.cpp)
+target_link_libraries(limiter_offline PUBLIC limiter_engine)
+set_target_properties(limiter_offline PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+# The limiter on a WAV file, from the command line: master, delta and figures.
 add_executable(oreades-render tools/render.cpp)
-target_link_libraries(oreades-render PRIVATE limiter_engine)
+target_link_libraries(oreades-render PRIVATE limiter_offline)
 add_test(NAME render_test COMMAND oreades-render --self-test)
+
+# The limiter on a whole file, in its own window.
+juce_add_gui_app(OreadesFileLimiter
+    COMPANY_NAME "Oreades"
+    PRODUCT_NAME "Oreades File Limiter")
+target_sources(OreadesFileLimiter PRIVATE app/Main.cpp app/FileComponent.cpp src/Look.cpp)
+target_compile_definitions(OreadesFileLimiter PRIVATE
+    JUCE_WEB_BROWSER=0
+    JUCE_USE_CURL=0
+    OREADES_VERSION="${PROJECT_VERSION}")
+target_link_libraries(OreadesFileLimiter
+    PRIVATE
+        limiter_offline
+        limiter_assets
+        juce::juce_gui_basics
+    PUBLIC
+        juce::juce_recommended_config_flags
+        juce::juce_recommended_warning_flags)
+
+juce_add_console_app(app_test PRODUCT_NAME "app_test")
+target_sources(app_test PRIVATE tests/app_test.cpp app/FileComponent.cpp src/Look.cpp)
+target_compile_definitions(app_test PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+target_link_libraries(app_test PRIVATE limiter_offline limiter_assets juce::juce_gui_basics)
+add_test(NAME app_test COMMAND app_test)
 
 juce_add_console_app(plugin_test PRODUCT_NAME "plugin_test")
 target_sources(plugin_test PRIVATE tests/plugin_test.cpp)

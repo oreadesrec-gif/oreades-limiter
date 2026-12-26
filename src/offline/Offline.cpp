@@ -1,0 +1,501 @@
+#include "Offline.h"
+#include "../Engine.h"
+#include <chrono>
+#include <cstdio>
+
+namespace limiter::offline
+{
+namespace
+{
+constexpr double kPi = 3.14159265358979323846;
+constexpr float kTouched = 0.0115f;   // a reduction of a tenth of a decibel: under it, it is the tail of an event and not an event
+
+double dB (double v) { return 20.0 * std::log10 (std::max (v, 1.0e-10)); }
+double fromDb (double v) { return std::pow (10.0, v / 20.0); }
+float reductionDb (float r) { return (float) -dB (1.0 - (double) r); }
+std::string signedNum (double v, int decimals = 1) { return (v > 0.0 && num (v, decimals) != num (0.0, decimals) ? "+" : "") + num (v, decimals); }
+
+/** Highest true peak of a stream, read with the limiter's own reader. */
+struct PeakMeter
+{
+    TruePeak reader;
+    std::vector<float> line[2];
+    float peak = 0.0f;
+    void prepare (double rate) { reader.prepare (rate); for (auto& l : line) l.assign ((size_t) (kBlock + TruePeak::kTaps), 0.0f); }
+    void feed (const float* left, const float* right, int n)
+    {
+        const float* in[2] = { left, right };
+        for (int c = 0; c < 2; ++c)
+        {
+            auto* t = line[c].data();
+            std::copy (in[c], in[c] + n, t + TruePeak::kTaps - 1);
+            for (int i = 0; i < n; ++i) peak = std::max (peak, reader.between (t + i));
+            std::copy (t + n, t + n + TruePeak::kTaps - 1, t);
+        }
+    }
+};
+
+/** Short-term values (three seconds, one every tenth of a second) from the power of each tenth. */
+std::vector<double> shortTerm (const std::vector<double>& blocks)
+{
+    std::vector<double> out;
+    double sum = 0.0;
+    for (size_t k = 0; k < blocks.size(); ++k)
+    {
+        sum += blocks[k];
+        if (k >= 30) sum -= blocks[k - 30];
+        if (k >= 29) out.push_back (sum / 30.0);
+    }
+    return out;
+}
+
+/** The gentlest ride that brings the range to `target`.
+
+    The gain of each instant depends on the loudness around it (three seconds):
+    passages at the loud end of the range keep their level, those at the quiet
+    end are raised by what the range has to lose, and in between in proportion
+    (or the other way round, lowering the loud, according to `fromQuiet`).
+    Quieter than the quiet end, the gain stays the same: silence is not dug out.
+    The curve is then smoothed over `seconds`, so that it is a hand on a fader
+    and not a compressor. Its strength is found by trying: the range that
+    results is worked out from the loudness of the file, not guessed. */
+Ride solve (const std::vector<double>& blocks, int hop, double target, double fromQuiet, double seconds)
+{
+    Ride ride;
+    ride.hop = hop;
+    const auto in = LoudnessRange::of (shortTerm (blocks));
+    ride.before = ride.expected = in.range;
+    if (in.range <= target || blocks.size() < 60) return ride;
+
+    const int n = (int) blocks.size();
+    std::vector<double> around ((size_t) n);   // loudness around each block, LUFS
+    {
+        std::vector<double> total ((size_t) n + 1, 0.0);
+        for (int k = 0; k < n; ++k) total[(size_t) k + 1] = total[(size_t) k] + blocks[(size_t) k];
+        for (int k = 0; k < n; ++k)
+        {
+            const int from = std::max (0, k - 15), to = std::min (n, k + 15);
+            around[(size_t) k] = LoudnessRange::toLufs ((total[(size_t) to] - total[(size_t) from]) / (to - from));
+        }
+    }
+    const int half = std::max (1, (int) std::lround (seconds * 5.0));   // blocks each side
+    std::vector<double> weight ((size_t) (2 * half + 1));
+    for (int i = -half; i <= half; ++i) weight[(size_t) (i + half)] = 0.5 + 0.5 * std::cos (kPi * i / (half + 1.0));
+
+    const double span = in.high - in.low;
+    std::vector<double> raw ((size_t) n), smooth ((size_t) n), moved ((size_t) n);
+    const auto rangeWith = [&] (double strength)
+    {
+        for (int k = 0; k < n; ++k)
+            raw[(size_t) k] = strength * (fromQuiet * std::clamp (in.high - around[(size_t) k], 0.0, span)
+                                          - (1.0 - fromQuiet) * std::clamp (around[(size_t) k] - in.low, 0.0, span));
+        for (int k = 0; k < n; ++k)
+        {
+            double sum = 0.0, weights = 0.0;
+            for (int i = std::max (-half, -k); i <= std::min (half, n - 1 - k); ++i) { sum += weight[(size_t) (i + half)] * raw[(size_t) (k + i)]; weights += weight[(size_t) (i + half)]; }
+            smooth[(size_t) k] = sum / weights;
+            moved[(size_t) k] = blocks[(size_t) k] * std::pow (10.0, smooth[(size_t) k] / 10.0);
+        }
+        return LoudnessRange::of (shortTerm (moved)).range;
+    };
+
+    double low = 0.0, high = 1.0;
+    if (rangeWith (1.0) > target) { ride.reached = false; low = 1.0; }
+    else
+        for (int i = 0; i < 24; ++i)
+        {
+            const double middle = 0.5 * (low + high);
+            (rangeWith (middle) > target ? low : high) = middle;
+        }
+    ride.expected = rangeWith (ride.reached ? high : 1.0);
+    ride.gain.resize ((size_t) n);
+    for (int k = 0; k < n; ++k)
+    {
+        ride.gain[(size_t) k] = (float) std::pow (10.0, smooth[(size_t) k] / 20.0);
+        ride.up = std::max (ride.up, smooth[(size_t) k]);
+        ride.down = std::min (ride.down, smooth[(size_t) k]);
+        if (k > 0) ride.fastest = std::max (ride.fastest, std::abs (smooth[(size_t) k] - smooth[(size_t) k - 1]) * 10.0);
+    }
+    return ride;
+}
+
+std::string render (const fs::path& input, const fs::path& masterPath, const fs::path& deltaPath, const Settings& set, const Analysis& file,
+                    Result& res, const Ride* ride, Progress* progress)
+{
+    WavIn in;
+    if (const auto error = in.open (input); ! error.empty()) return error;
+
+    Engine engine;
+    engine.setGain ((float) fromDb (set.gain));
+    engine.setCeiling ((float) fromDb (set.ceiling));
+    engine.setSelectivity ((float) (set.selectivity * 0.01));
+    engine.setClip ((float) fromDb (-set.clip));
+    engine.setClipSoftness ((float) (set.softness * 0.01));
+    engine.setClipTimes ((float) (set.shortCrest * 0.001), (float) (set.longCrest * 0.001));
+    engine.setMidSide (set.midSide);
+    engine.setMidSideBias ((float) (set.protect * 0.01));
+    engine.setReturn (set.returnStyle);
+    engine.prepare (in.rate, kBlock);
+
+    const bool wantDelta = ! deltaPath.empty();
+    WavOut master, delta;
+    if (! master.open (masterPath, in.rate, in.channels, set.as24)) return "cannot write " + shown (masterPath);
+    if (wantDelta && ! delta.open (deltaPath, in.rate, in.channels, set.as24)) return "cannot write " + shown (deltaPath);
+
+    Loudness loudDriven, loudOut;
+    PeakMeter peakOut;
+    loudDriven.prepare (in.rate); loudOut.prepare (in.rate);
+    peakOut.prepare (in.rate);
+
+    // The master is drawn like the file; what each stage took is kept every 5 ms,
+    // at the place in the file where it was taken.
+    const int latency = engine.latency(), step = std::max (32, (int) std::lround (in.rate * 0.005));
+    const size_t steps = (size_t) (in.frames / (uint64_t) step) + 1, points = (size_t) (in.frames / (uint64_t) file.bucket) + 1;
+    res = Result();
+    res.bucket = file.bucket;
+    res.step = step;
+    res.low.assign (points, 0.0f); res.high.assign (points, 0.0f);
+    res.clipCurve.assign (steps, 0.0f); res.bandCurve.assign (steps, 0.0f); res.wideCurve.assign (steps, 0.0f);
+    std::vector<float> drivenPeak (steps, 0.0f);
+    std::vector<unsigned char> bandAt (steps, 0), bandSide (steps, 0);
+    const auto leads = engine.meterLeads();
+    const auto place = [&] (uint64_t fed, int lead) -> long long { return ((long long) fed - (latency - lead)) / step; };
+
+    std::vector<float> left (kBlock), right (kBlock), drivenL (kBlock), drivenR (kBlock), removedL (kBlock), removedR (kBlock);
+    uint64_t toSkip = (uint64_t) latency, toWrite = in.frames, written = 0, fed = 0, changed = 0;
+    double removedPower = 0.0, masterPower = 0.0;
+    float bands = 0.0f, sides = 0.0f, wide = 0.0f, clip = 0.0f;
+    int bandMost = 0;
+    const auto begin = std::chrono::steady_clock::now();
+
+    while (toWrite > 0)
+    {
+        if (progress != nullptr)
+        {
+            if (progress->cancel) { master.close(); if (wantDelta) delta.close(); return "cancelled"; }
+            progress->done = in.frames ? (float) ((double) written / (double) in.frames) : 1.0f;
+        }
+        int n = in.done < in.frames ? in.next (left.data(), right.data()) : 0;
+        if (n == 0) { n = kBlock; std::fill (left.begin(), left.end(), 0.0f); std::fill (right.begin(), right.end(), 0.0f); }   // lets the end come out
+        else if (ride != nullptr && ! ride->gain.empty())   // the loudness range first, then the limiter
+            for (int i = 0; i < n; ++i)
+            {
+                const float g = ride->at (in.done - (uint64_t) n + (uint64_t) i);
+                left[(size_t) i] *= g; right[(size_t) i] *= g;
+            }
+
+        // in small pieces, to know where each reduction falls
+        for (int at = 0; at < n; at += step)
+        {
+            const int len = std::min (step, n - at);
+            const auto out = engine.process (left.data() + at, right.data() + at, len);
+            std::copy (out.driven[0], out.driven[0] + len, drivenL.begin() + at);
+            std::copy (out.driven[1], out.driven[1] + len, drivenR.begin() + at);
+            fed += (uint64_t) len;
+
+            float bandNow = 0.0f; int where = 0; bool onSide = false;
+            for (int b = 0; b < Engine::kBands; ++b)
+            {
+                const float m = engine.takeBandReduction (b), s = engine.takeSideReduction (b);
+                if (std::max (m, s) > bandNow) { bandNow = std::max (m, s); where = b; onSide = s > m; }
+                if (std::max (m, s) > std::max (bands, sides)) { bandMost = b; res.sideMost = s > m; }
+                bands = std::max (bands, m); sides = std::max (sides, s);
+            }
+            const float wideNow = engine.takeWideReduction(), clipNow = engine.takeClipReduction();
+            wide = std::max (wide, wideNow); clip = std::max (clip, clipNow);
+            const auto put = [&] (std::vector<float>& curve, float value, int lead)
+            {
+                const long long k = place (fed, lead);
+                if (value <= 0.0f || k < 0 || k >= (long long) curve.size()) return false;
+                const float d = reductionDb (value);
+                if (d <= curve[(size_t) k]) return false;
+                curve[(size_t) k] = d;
+                return true;
+            };
+            put (res.clipCurve, clipNow, leads.clip);
+            put (res.wideCurve, wideNow, leads.wide);
+            if (put (res.bandCurve, bandNow, leads.bands))
+            {
+                const auto k = (size_t) place (fed, leads.bands);
+                bandAt[k] = (unsigned char) where; bandSide[k] = onSide ? 1 : 0;
+            }
+        }
+
+        const int skip = (int) std::min<uint64_t> (toSkip, (uint64_t) n);
+        toSkip -= (uint64_t) skip;
+        const int count = (int) std::min<uint64_t> (toWrite, (uint64_t) (n - skip));
+        if (count == 0) continue;
+        const float *l = left.data() + skip, *r = right.data() + skip;
+        const float *gl = drivenL.data() + skip, *gr = drivenR.data() + skip;
+        for (int i = 0; i < count; ++i)
+        {
+            const uint64_t frame = written + (uint64_t) i;
+            removedL[(size_t) i] = gl[i] - l[i];
+            removedR[(size_t) i] = gr[i] - r[i];
+            if (l[i] != gl[i] || r[i] != gr[i]) ++changed;
+            removedPower += (double) removedL[(size_t) i] * removedL[(size_t) i] + (double) removedR[(size_t) i] * removedR[(size_t) i];
+            masterPower += (double) l[i] * l[i] + (double) r[i] * r[i];
+            const auto p = (size_t) (frame / (uint64_t) file.bucket);
+            res.low[p] = std::min ({ res.low[p], l[i], r[i] });
+            res.high[p] = std::max ({ res.high[p], l[i], r[i] });
+            auto& top = drivenPeak[(size_t) (frame / (uint64_t) step)];
+            top = std::max ({ top, std::abs (gl[i]), std::abs (gr[i]) });
+        }
+        master.write (l, r, count);
+        if (wantDelta) delta.write (removedL.data(), removedR.data(), count);
+        loudDriven.process (gl, gr, count);
+        loudOut.process (l, r, count);
+        peakOut.feed (l, r, count);
+        toWrite -= (uint64_t) count;
+        written += (uint64_t) count;
+    }
+    master.close();
+    if (wantDelta) delta.close();
+    if (progress != nullptr) progress->done = 1.0f;
+
+    res.speed = file.seconds() / std::max (1.0e-6, std::chrono::duration<double> (std::chrono::steady_clock::now() - begin).count());
+    res.peakOut = dB (peakOut.peak);
+    res.lufsDriven = loudDriven.integrated; res.lufsOut = loudOut.integrated; res.rangeOut = loudOut.range;
+    res.changed = in.frames ? (double) changed / (double) in.frames : 0.0;
+    res.removedDb = masterPower > 0.0 && removedPower > 0.0 ? 10.0 * std::log10 (removedPower / masterPower) : -200.0;
+    res.bands = reductionDb (bands); res.sides = reductionDb (sides); res.wide = reductionDb (wide); res.clip = reductionDb (clip);
+    res.bandHz = engine.bandCentre (bandMost);
+
+    // The list: stretches where a stage took at least a tenth of a decibel,
+    // those less than 30 ms apart taken as one.
+    const float least = reductionDb (kTouched);
+    const int gap = std::max (1, (int) std::lround (0.03 * in.rate / step));
+    const float ceilingLinear = (float) fromDb (set.ceiling);
+    for (size_t k = 0; k < steps;)
+    {
+        const auto touched = [&] (size_t i) { return res.clipCurve[i] > least || res.bandCurve[i] > least || res.wideCurve[i] > least; };
+        if (! touched (k)) { ++k; continue; }
+        size_t end = k;
+        for (size_t i = k; i < steps && i - end <= (size_t) gap; ++i) if (touched (i)) end = i;
+        Event e;
+        e.start = (double) k * step / in.rate;
+        e.length = (double) (end - k + 1) * step / in.rate;
+        float top = 0.0f;
+        for (size_t i = k; i <= end; ++i)
+        {
+            e.clip = std::max (e.clip, res.clipCurve[i]);
+            e.wide = std::max (e.wide, res.wideCurve[i]);
+            if (res.bandCurve[i] > e.bands) { e.bands = res.bandCurve[i]; e.bandHz = engine.bandCentre (bandAt[i]); e.side = bandSide[i] != 0; }
+            top = std::max (top, drivenPeak[i]);
+        }
+        e.over = (float) dB (top / ceilingLinear);
+        res.active += e.length;
+        res.events.push_back (e);
+        k = end + 1;
+    }
+    return {};
+}
+}
+
+//==============================================================================
+std::string shown (const fs::path& p) { const auto s = p.u8string(); return { s.begin(), s.end() }; }
+
+std::string num (double v, int decimals)
+{
+    char text[64];
+    std::snprintf (text, sizeof text, "%.*f", decimals, std::abs (v) < 0.5 * std::pow (10.0, -decimals) ? 0.0 : v);
+    return text;
+}
+
+std::string length (double seconds)
+{
+    const int whole = (int) seconds;
+    if (whole < 60) return num (seconds) + " s";
+    char text[64];
+    std::snprintf (text, sizeof text, "%d min %02d s", whole / 60, whole % 60);
+    return text;
+}
+
+std::string timecode (double seconds)
+{
+    const int minutes = (int) (seconds / 60.0);
+    char text[64];
+    std::snprintf (text, sizeof text, "%d:%06.3f", minutes, seconds - 60.0 * minutes);
+    return text;
+}
+
+std::string analyse (const fs::path& input, Analysis& a, Progress* progress)
+{
+    WavIn in;
+    if (const auto error = in.open (input); ! error.empty()) return error;
+    a = Analysis();
+    a.rate = in.rate; a.channels = in.channels; a.bits = in.bits; a.isFloat = in.isFloat; a.frames = in.frames;
+    a.bucket = std::max (1, (int) std::lround (in.rate * 0.001));
+    a.hop = std::max (1, (int) std::lround (in.rate * 0.1));
+    const size_t points = (size_t) (in.frames / (uint64_t) a.bucket) + 1;
+    a.low.assign (points, 0.0f); a.high.assign (points, 0.0f);
+
+    KWeighting weighting;
+    weighting.prepare (in.rate);
+    KWeighting::Channel state[2];
+    Loudness loudness;
+    loudness.prepare (in.rate);
+    PeakMeter peak;
+    peak.prepare (in.rate);
+
+    std::vector<float> left (kBlock), right (kBlock);
+    double sum = 0.0;
+    int filled = 0;
+    uint64_t frame = 0;
+    while (in.done < in.frames)
+    {
+        if (progress != nullptr)
+        {
+            if (progress->cancel) return "cancelled";
+            progress->done = (float) ((double) in.done / (double) in.frames);
+        }
+        const int n = in.next (left.data(), right.data());
+        if (n == 0) break;
+        loudness.process (left.data(), right.data(), n);
+        peak.feed (left.data(), right.data(), n);
+        for (int i = 0; i < n; ++i, ++frame)
+        {
+            const float l = left[(size_t) i], r = right[(size_t) i];
+            const auto p = (size_t) (frame / (uint64_t) a.bucket);
+            a.low[p] = std::min ({ a.low[p], l, r });
+            a.high[p] = std::max ({ a.high[p], l, r });
+            const double x = weighting.run (state[0], l), y = weighting.run (state[1], r);
+            sum += x * x + y * y;
+            if (++filled == a.hop) { a.blocks.push_back (sum / a.hop); sum = 0.0; filled = 0; for (auto& c : state) KWeighting::settle (c); }
+        }
+    }
+    a.truePeak = dB (peak.peak);
+    a.integrated = loudness.integrated;
+    a.range = loudness.range;
+    if (progress != nullptr) progress->done = 1.0f;
+    return {};
+}
+
+Estimate estimate (const Analysis& a, double gainDb, double ceilingDb)
+{
+    Estimate e;
+    const float level = (float) fromDb (ceilingDb - gainDb);   // on the file as it is
+    const double point = a.rate > 0.0 ? a.bucket / a.rate : 0.001;
+    float highest = 0.0f;
+    int run = 0, since = 1 << 20, longest = 0, total = 0;
+    for (size_t i = 0; i < a.high.size(); ++i)
+    {
+        const float top = std::max (a.high[i], -a.low[i]);
+        highest = std::max (highest, top);
+        if (top > level)
+        {
+            if (since > 30) { ++e.peaks; run = 0; }   // more than 30 ms after the last one: another peak
+            since = 0;
+            ++total;
+            longest = std::max (longest, ++run);
+        }
+        else { ++since; run = 0; }
+    }
+    e.seconds = total * point;
+    e.longest = longest * point;
+    e.highest = dB (highest / level);
+    return e;
+}
+
+std::string process (const fs::path& input, const fs::path& master, const fs::path& delta, const Settings& set, const Analysis& file, Result& res, Progress* progress)
+{
+    if (set.range <= 0.0) return render (input, master, delta, set, file, res, nullptr, progress);
+    Ride ride;
+    double aim = set.range - 0.1;
+    for (int attempt = 0; attempt < 3; ++attempt)
+    {
+        ride = solve (file.blocks, file.hop, aim, set.rangeFromQuiet, set.rangeTime);
+        if (const auto error = render (input, master, delta, set, file, res, &ride, progress); ! error.empty()) return error;
+        res.ride = ride;
+        if (ride.gain.empty() || ! ride.reached || res.rangeOut <= set.range + 0.005) break;
+        aim -= res.rangeOut - set.range + 0.1;
+    }
+    return {};
+}
+
+std::string describe (const std::string& fileName, const std::string& masterName, const std::string& deltaName, const Settings& set, const Analysis& a, const Result& r, int eventsShown)
+{
+    std::string out;
+    char text[512];
+    const auto add = [&] (const char* format, auto... values)
+    {
+        if constexpr (sizeof... (values) == 0) out += format;
+        else { std::snprintf (text, sizeof text, format, values...); out += text; }
+    };
+    const auto lufs = [] (double v) { return v <= -70.0 ? std::string ("    -") : num (v); };
+    const bool rode = ! r.ride.gain.empty();
+
+    add ("\n  file       : %s, %.0f Hz, %d-bit%s, %s, %s\n", fileName.c_str(), a.rate, a.bits, a.isFloat ? " float" : "", a.channels == 1 ? "mono" : "stereo", length (a.seconds()).c_str());
+    add ("  settings   : gain %s dB, ceiling %s dBTP, selectivity %s%%, clip %s dB", signedNum (set.gain).c_str(), num (set.ceiling).c_str(), num (set.selectivity, 0).c_str(), num (set.clip).c_str());
+    if (set.clip > 0.0) add (" (softness %s%%)", num (set.softness, 0).c_str());
+    add (", release %s", set.returnStyle == ReleaseState::asBefore ? "long" : set.returnStyle == ReleaseState::fitted ? "fitted" : "short");
+    if (set.midSide)
+    {
+        add (", mid/side");
+        if (std::abs (set.protect) >= 0.5) add (" (%s protected %s%%)", set.protect > 0 ? "side" : "mid", num (std::abs (set.protect), 0).c_str());
+    }
+    if (set.range > 0.0) add (", loudness range %s LU at most", num (set.range).c_str());
+    add ("\n\n                        original      master\n");
+    add ("  true peak            %8s    %8s   dBTP\n", num (a.truePeak, 2).c_str(), num (r.peakOut, 2).c_str());
+    add ("  integrated loudness  %8s    %8s   LUFS\n", lufs (a.integrated).c_str(), lufs (r.lufsOut).c_str());
+    add ("  loudness range       %8s    %8s   LU\n\n", lufs (a.range).c_str(), lufs (r.rangeOut).c_str());
+
+    if (set.range > 0.0)
+    {
+        if (! rode) add ("  loudness range: already within %s LU, nothing was moved.\n\n", num (set.range).c_str());
+        else
+        {
+            add ("  loudness range ride           : ");
+            if (r.ride.up > 0.05) add ("quiet passages up by %s dB at most", num (r.ride.up).c_str());
+            if (r.ride.up > 0.05 && r.ride.down < -0.05) add (", ");
+            if (r.ride.down < -0.05) add ("loud passages down by %s dB at most", num (-r.ride.down).c_str());
+            add (", never faster than %s dB per second\n", num (r.ride.fastest, 2).c_str());
+            if (r.rangeOut > set.range + 0.005)
+                add ("  THE TARGET OF %s LU IS NOT REACHED: moves over %s s cannot do it on this file. Try a shorter time.\n", num (set.range).c_str(), num (set.rangeTime).c_str());
+            add ("\n");
+        }
+    }
+
+    if (r.changed <= 0.0)
+        add ("  Nothing goes over the ceiling: the master is the original%s, bit for bit.\n", rode ? " with its gain ride" : std::abs (set.gain) > 0.05 ? " with its gain" : "");
+    else
+    {
+        if (r.lufsOut > -70.0 && r.lufsDriven > -70.0) add ("  loudness taken by the limiter : %s LU\n", num (r.lufsDriven - r.lufsOut, 2).c_str());
+        add ("  samples changed               : %s%%, or %s out of %s\n", num (r.changed * 100.0, r.changed < 0.01 ? 3 : 1).c_str(), length (r.changed * a.seconds()).c_str(), length (a.seconds()).c_str());
+        add ("  reduction of 0.1 dB or more   : %s in all\n", length (r.active).c_str());
+        add ("  level of what is removed      : %s dB relative to the master\n", num (r.removedDb).c_str());
+        add ("  deepest reduction             : ");
+        const double most = std::max (r.bands, r.sides);
+        const auto hz = [] (double f) { return f < 1000.0 ? num (std::round (f / 10.0) * 10.0, 0) + " Hz" : num (f / 1000.0) + " kHz"; };
+        if (most > 0.005)
+        {
+            add ("bands %s dB around %s", num (most).c_str(), hz (r.bandHz).c_str());
+            if (set.midSide) add (" (%s)", r.sideMost ? "side" : "mid");
+        }
+        else add ("bands 0 dB");
+        add (", wideband %s dB, clip %s dB\n", num (r.wide).c_str(), num (r.clip).c_str());
+
+        if (eventsShown > 0 && ! r.events.empty())
+        {
+            auto byDepth = r.events;
+            std::sort (byDepth.begin(), byDepth.end(), [] (const Event& x, const Event& y) { return x.deepest() > y.deepest(); });
+            const int shownCount = std::min ((int) byDepth.size(), eventsShown);
+            add ("\n  %d place%s where the limiter worked%s:\n", (int) r.events.size(), r.events.size() == 1 ? "" : "s",
+                 (int) r.events.size() > shownCount ? (", the " + std::to_string (shownCount) + " deepest").c_str() : "");
+            add ("        at        for     over by     clip    bands             wideband\n");
+            for (int i = 0; i < shownCount; ++i)
+            {
+                const auto& e = byDepth[(size_t) i];
+                const std::string where = e.bands > 0.005f ? " " + hz (e.bandHz) + (set.midSide ? (e.side ? " side" : " mid") : "") : "";
+                add ("  %10s  %7s  %6s dB  %5s dB  %5s dB%-11s  %5s dB\n", timecode (e.start).c_str(),
+                     (e.length < 1.0 ? num (e.length * 1000.0, 0) + " ms" : num (e.length) + " s").c_str(),
+                     num (e.over).c_str(), num (e.clip).c_str(), num (e.bands).c_str(), where.c_str(), num (e.wide).c_str());
+            }
+        }
+    }
+    add ("\n  written    : %s", masterName.c_str());
+    if (! deltaName.empty()) add (", %s", deltaName.c_str());
+    add ("   (%s, %s times real time)\n\n", set.as24 ? "24-bit, no dither" : "32-bit float", num (r.speed, 0).c_str());
+    return out;
+}
+}
