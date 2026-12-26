@@ -5,7 +5,7 @@
 namespace ui
 {
 const juce::Colour bg { 0xff11191b }, field { 0xff162124 }, line { 0xff27363a }, text { 0xffe6edeb },
-                   dim { 0xff8aa0a2 }, music { 0xff6d9ea1 }, cut { 0xffff8358 }, wide { 0xfff2c879 }, clipped { 0xffc3a6f2 };
+                   dim { 0xff8aa0a2 }, music { 0xff6d9ea1 }, cut { 0xffff8358 }, wide { 0xfff2c879 }, clipped { 0xffc3a6f2 }, raised { 0xffa3d28f };
 
 inline juce::Font font (float height, int weight = 400)
 {

@@ -28,7 +28,7 @@ private:
             setUsingNativeTitleBar (true);
             setContentOwned (new app::FileComponent(), true);
             setResizable (true, true);
-            setResizeLimits (1120, 740, 4000, 3000);
+            setResizeLimits (1120, 776, 4000, 3000);
             centreWithSize (getWidth(), getHeight());
             setVisible (true);
         }

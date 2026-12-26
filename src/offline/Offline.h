@@ -11,6 +11,7 @@ struct Settings
 {
     double gain = 0.0, ceiling = -1.0, selectivity = 60.0, clip = 0.0, softness = 0.0, protect = 0.0, shortCrest = 1.0, longCrest = 3.5;
     double range = 0.0, rangeFromQuiet = 1.0, rangeTime = 6.0;   // loudness range wanted (0: as it is), share taken by raising the quiet, seconds a move takes
+    double lift = 0.0, liftBelow = -28.0, liftStrength = 50.0, liftFloor = -55.0, liftTime = 6.0;   // raising the quiet passages: dB at most (0: off), LUFS under which it starts, % of the distance, LUFS under which the gain is only held, seconds a move takes
     double loudness = 0.0;   // integrated loudness wanted, LUFS, all the files taken together (0: the gain is used as it is)
     bool midSide = false, as24 = false;
     int returnStyle = 1;   // a ReleaseState::Return
@@ -34,15 +35,17 @@ struct Analysis
     double seconds() const noexcept { return rate > 0.0 ? (double) frames / rate : 0.0; }
 };
 
-/** A slow gain ride that brings the loudness range of a file down to a target:
-    one gain every tenth of a second, worked out from the loudness of the whole
-    file before a single sample is changed. */
+/** A slow gain ride, like a hand on a fader: one gain every tenth of a second,
+    worked out from the loudness of the whole file before a single sample is
+    changed. It raises the quiet passages, brings the loudness range down to a
+    target, or both. */
 struct Ride
 {
     std::vector<float> gain;   // linear, per tenth of a second; empty: no ride
     int hop = 4800;
     double before = 0.0, expected = 0.0, up = 0.0, down = 0.0, fastest = 0.0;   // LU, LU, dB, dB, dB per second
     bool reached = true;
+    double lift = 0.0, lifted = 0.0;   // most the quiet passages were raised, dB; for how long, seconds
 
     float at (uint64_t frame) const noexcept
     {
@@ -101,7 +104,14 @@ struct Estimate
 };
 
 std::string analyse (const fs::path& input, Analysis&, Progress* = nullptr);
-Estimate estimate (const Analysis&, double gainDb, double ceilingDb);
+Estimate estimate (const Analysis&, double gainDb, double ceilingDb, const Ride* = nullptr);
+
+/** The ride these settings ask for: known at once, without rendering. */
+Ride plan (const Analysis&, const Settings&);
+
+/** Where the quiet passages of these files start, and where there is only the room. */
+struct Quiet { double below = -28.0, floor = -55.0; };
+Quiet quietOf (const std::vector<const Analysis*>&);
 
 /** Renders the file. `delta` may be empty. With a loudness range to reach, the
     ride is worked out first, and again if the master, once measured, is still over. */

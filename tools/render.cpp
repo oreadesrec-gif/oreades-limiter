@@ -132,6 +132,50 @@ int selfTest()
         check (placed && estimate (file, 0.0, set.ceiling).peaks == 3, "three attacks give three events, each at its place, and the estimate had counted three");
     }
     {
+        // Loud, quiet, silence, quiet, loud: the quiet is raised, the loud is untouched to the bit.
+        WavOut out;
+        out.open (source, rate, 2, false);
+        std::mt19937 rng (12);
+        std::normal_distribution<float> noise (0.0f, 1.0f);
+        const float levels[] { 0.2f, 0.02f, 0.00005f, 0.02f, 0.2f };   // about 20 dB apart
+        const int part = (int) rate * 15, total = part * 5;
+        std::vector<float> l ((size_t) kBlock), r ((size_t) kBlock);
+        float a = 0, b = 0;
+        for (int i = 0; i < total; i += kBlock)
+        {
+            for (int k = 0; k < kBlock; ++k)
+            {
+                a += 0.2f * (noise (rng) - a); b += 0.2f * (noise (rng) - b);
+                const float level = levels[std::min (4, (i + k) / part)];
+                const int into = (i + k) - part - (int) rate * 7;   // an accent in the middle of the first quiet passage: 50 ms, 14 dB up
+                const float accent = into >= 0 && into < (int) (rate * 0.05) ? 5.0f : 1.0f;
+                l[(size_t) k] = level * accent * a; r[(size_t) k] = level * accent * b;
+            }
+            out.write (l.data(), r.data(), std::min (kBlock, total - i));
+        }
+        out.close();
+        Analysis file; Result res;
+        analyse (source, file);
+        Settings set;
+        const auto quiet = quietOf ({ &file });
+        set.lift = 6.0; set.liftStrength = 100.0; set.liftBelow = quiet.below; set.liftFloor = quiet.floor;
+        const auto error = run (source, masterPath, fs::path(), set, file, res);
+        const auto gainAt = [&] (double t) { return 20.0 * std::log10 (res.ride.gain.empty() ? 1.0 : (double) res.ride.at ((uint64_t) (t * rate))); };
+        check (error.empty() && std::abs (gainAt (22.0) - 6.0) < 0.05 && std::abs (gainAt (37.0) - 6.0) < 0.05 && std::abs (gainAt (52.0) - 6.0) < 0.05,
+               "a quiet passage is raised as asked, accent included, and the gain is held through a silence");
+        WavIn m, s;
+        m.open (masterPath); s.open (source);
+        std::vector<float> ml (kBlock), mr (kBlock);
+        long moved = 0;
+        for (int i = 0; i < total; i += kBlock)
+        {
+            const int got = m.next (ml.data(), mr.data());
+            s.next (l.data(), r.data());
+            for (int k = 0; k < got; ++k) if (i + k < part - (int) (0.3 * rate) || i + k > 4 * part + (int) (0.3 * rate)) moved += ml[(size_t) k] != l[(size_t) k] || mr[(size_t) k] != r[(size_t) k];
+        }
+        check (moved == 0 && res.ride.fastest < 3.0, "the loud passages around it come out bit for bit, and no move is faster than 3 dB per second");
+    }
+    {
         // An album: the file above, and the same 6 dB lower. One gain, a loudness for the two together.
         const auto second = dir / "oreades-self-test-2.wav", secondMaster = dir / "oreades-self-test-2.master.wav";
         std::vector<Track> tracks (2);
@@ -216,6 +260,11 @@ void usage()
                  "  --short-peak 1      time over the ceiling, in ms, up to which a peak is clipped at full depth\n"
                  "  --long-peak 3.5     time, in ms, from which it is left to the limiter\n"
                  "  --release short     how the gain comes back: short (default) or fitted after a short, isolated peak; steady holds it through held chords\n"
+                 "  --lift 6            raises the quiet passages by this much at most, in dB (default 0: off); the loud ones are untouched\n"
+                 "  --lift-below -28    loudness under which a passage is quiet, in LUFS (default: from the files)\n"
+                 "  --lift-strength 50  part of the distance to that loudness that is made up, in %% (default 50)\n"
+                 "  --lift-floor -55    loudness under which there is only the room, in LUFS: the gain is held (default: from the files)\n"
+                 "  --lift-time 6       seconds a gain move takes (default 6)\n"
                  "  --range 20          loudness range wanted at most, in LU (EBU Tech 3342): a slow gain ride before the limiter\n"
                  "  --range-from quiet  what the ride moves: quiet (raises the quiet passages, default), loud (lowers the loud ones) or both\n"
                  "  --range-time 6      seconds a gain move takes (default 6)\n"
@@ -234,7 +283,7 @@ int main_ (const std::vector<fs::path>& args)
     Settings set;
     fs::path prefix;
     std::vector<fs::path> inputs;
-    bool wantDelta = true, wantSuggestion = false;
+    bool wantDelta = true, wantSuggestion = false, belowGiven = false, floorGiven = false;
     double events = 10.0;
     for (size_t i = 0; i < args.size(); ++i)
     {
@@ -263,6 +312,11 @@ int main_ (const std::vector<fs::path>& args)
         else if (a == "--short-peak") ok = value (0.0, 1000.0, set.shortCrest);
         else if (a == "--long-peak") ok = value (0.0, 1000.0, set.longCrest);
         else if (a == "--protect") ok = value (-100.0, 100.0, set.protect);
+        else if (a == "--lift") ok = value (0.0, 18.0, set.lift);
+        else if (a == "--lift-below") { ok = value (-60.0, -8.0, set.liftBelow); belowGiven = true; }
+        else if (a == "--lift-strength") ok = value (0.0, 100.0, set.liftStrength);
+        else if (a == "--lift-floor") { ok = value (-90.0, -20.0, set.liftFloor); floorGiven = true; }
+        else if (a == "--lift-time") ok = value (1.0, 30.0, set.liftTime);
         else if (a == "--range") ok = value (1.0, 60.0, set.range);
         else if (a == "--range-time") ok = value (1.0, 60.0, set.rangeTime);
         else if (a == "--events") ok = value (0.0, 100000.0, events);
@@ -310,6 +364,9 @@ int main_ (const std::vector<fs::path>& args)
         if (wantDelta) { tracks[i].delta = start; tracks[i].delta += ".delta.wav"; }
         all.push_back (&files[i]);
     }
+    const auto quiet = quietOf (all);
+    if (! belowGiven) set.liftBelow = quiet.below;
+    if (! floorGiven) set.liftFloor = quiet.floor;
     if (wantSuggestion)
     {
         const auto s = suggest (all);

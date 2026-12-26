@@ -1,6 +1,6 @@
 # Oreades Limiter
 
-Limiteur de mastering VST3 qui baisse d'abord les fréquences responsables de chaque crête, au lieu de tout le signal. Version 0.9. Le plugin et l'outil de rendu sont en anglais ; les réglages ci-dessous portent leurs noms à l'écran.
+Limiteur de mastering VST3 qui baisse d'abord les fréquences responsables de chaque crête, au lieu de tout le signal. Version 0.10. Le plugin et l'outil de rendu sont en anglais ; les réglages ci-dessous portent leurs noms à l'écran.
 
 ## Installer
 
@@ -109,6 +109,24 @@ Dans la forme d'onde : molette pour zoomer, glisser pour se déplacer, double-cl
 
 **Loudness** : au lieu du gain, la sonie intégrée voulue. Le gain qui la donne est cherché en rendant et en mesurant.
 
+### Remonter les passages faibles
+
+**Raise quiet passages** ajoute un gain lent avant le limiteur, comme une main sur un fader. Il remonte les passages faibles et ne touche pas aux forts. La courbe se dessine au-dessus de la forme d'onde pendant le réglage, avant tout rendu.
+
+| | |
+|---|---|
+| **up to** | Remontée maximale, de 0,5 à 12 dB |
+| **under** | Sonie sous laquelle un passage est faible. Réglée d'après le fichier à l'ouverture : 3 LU sous la sonie intégrée |
+| **strength** | Part de la distance jusqu'à cette sonie qui est comblée. 100 % : les passages faibles y sont amenés, dans la limite de la remontée maximale. Plus bas : ils gardent davantage leurs différences |
+| **room** | Sonie sous laquelle il n'y a plus que la salle, ou la fin d'une réverbération. Le gain y est tenu, il ne monte plus |
+| **over** | Durée d'un mouvement. Un passage faible plus court est laissé tel quel |
+
+Le fichier entier étant connu, le gain est déjà redescendu quand un passage fort commence. La sonie est lue sur 3 secondes : un accent isolé dans un passage doux monte avec lui, un vrai accord fort ne bouge pas.
+
+Sur des œuvres entières, avec 6 dB au plus et 50 % : *Le Roi de la montagne* de 24,8 à 19,3 LU de plage de sonie, *La Mort d'Åse* de 21,3 à 18,9, *Egmont* de 18,6 à 16,1. Le quart le plus fort des instants garde son niveau. Remonter les passages faibles remonte aussi le bruit de salle qu'ils contiennent, et peut faire baisser un peu la sonie intégrée, parce que davantage de passages y comptent.
+
+Avec **Loudness range**, les deux se suivent : d'abord les passages faibles, puis ce qui manque pour atteindre la plage voulue.
+
 ### Écouter
 
 **Play** (ou la barre d'espace) joue le fichier ; un clic dans la forme d'onde y déplace la lecture. **Original**, **Master** et **Delta** (touches 1, 2, 3) passent de l'un à l'autre au même instant de la musique, sans coupure. **Equal loudness** baisse le plus fort des deux. **Loop** tourne sur l'intervention choisie dans la liste, ou sur un passage tracé avec la touche Maj. **Audio...** choisit la sortie ; elle est réglée sur la fréquence du fichier si elle l'accepte.
@@ -140,6 +158,12 @@ Plusieurs fichiers forment un album, dans l'ordre de leurs noms. Tous reçoivent
 `--range-from loud` baisse les passages forts au lieu de remonter les faibles ; `--range-from both` fait moitié-moitié. Si la cible ne peut pas être atteinte avec des mouvements aussi lents, l'outil le dit en toutes lettres et sort avec le code 3.
 
 Avec `--range`, le delta est ce que le limiteur retire après la courbe de gain : master + delta = le fichier avec son gain et sa courbe.
+
+### Remonter les passages faibles
+
+    oreades-render file.wav --lift 6
+
+`--lift-below`, `--lift-strength`, `--lift-floor` et `--lift-time` correspondent à **under**, **strength**, **room** et **over** dans l'application.
 
 ### Album et proposition
 

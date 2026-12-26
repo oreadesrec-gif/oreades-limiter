@@ -141,6 +141,79 @@ Ride solve (const std::vector<double>& blocks, int hop, double target, double fr
     return ride;
 }
 
+/** Raises the quiet passages, and nothing else.
+
+    What each instant asks for is a part (`liftStrength`) of the distance between
+    its loudness and `liftBelow`, up to `lift`. The gain then takes the least
+    that is asked for within half a move on either side, and is smoothed over
+    the same length: so it never goes over what any instant asks for. It is back
+    down before a loud passage starts, which leaves that passage untouched, and
+    a soft note in a loud passage raises nothing. The loudness is that of three
+    seconds: an accent in a quiet passage weighs little there and is raised with
+    the rest, a loud chord weighs all it should.
+
+    Under `liftFloor` there is only the room, or the end of a reverberation: the
+    gain goes straight from what it was before to what it will be after. */
+Ride raise (const std::vector<double>& blocks, int hop, const Settings& set)
+{
+    Ride ride;
+    ride.hop = hop;
+    const int n = (int) blocks.size();
+    if (set.lift <= 0.0 || n < 2) return ride;
+
+    std::vector<double> asked ((size_t) n);
+    int lastHeard = -1;
+    for (int k = 0; k < n; ++k)
+    {
+        double power = 0.0; int count = 0;
+        for (int i = std::max (0, k - 15); i <= std::min (n - 1, k + 15); ++i) { power += blocks[(size_t) i]; ++count; }
+        const double loudness = LoudnessRange::toLufs (power / count);
+        if (loudness < set.liftFloor) continue;
+        asked[(size_t) k] = std::clamp ((set.liftBelow - loudness) * set.liftStrength * 0.01, 0.0, set.lift);
+        const double from = lastHeard < 0 ? asked[(size_t) k] : asked[(size_t) lastHeard];
+        for (int i = lastHeard + 1; i < k; ++i)
+            asked[(size_t) i] = from + (asked[(size_t) k] - from) * (double) (i - lastHeard) / (k - lastHeard);
+        lastHeard = k;
+    }
+    if (lastHeard < 0) return ride;
+    for (int i = lastHeard + 1; i < n; ++i) asked[(size_t) i] = asked[(size_t) lastHeard];
+
+    const int half = std::max (1, (int) std::lround (set.liftTime * 5.0));
+    std::vector<double> least ((size_t) n), weight ((size_t) (2 * half + 1));
+    for (int i = -half; i <= half; ++i) weight[(size_t) (i + half)] = 0.5 + 0.5 * std::cos (kPi * i / (half + 1.0));
+    for (int k = 0; k < n; ++k)
+        least[(size_t) k] = *std::min_element (asked.begin() + std::max (0, k - half), asked.begin() + std::min (n, k + half + 1));
+    ride.gain.resize ((size_t) n);
+    double before = 0.0;
+    for (int k = 0; k < n; ++k)
+    {
+        double sum = 0.0, weights = 0.0;
+        for (int i = std::max (-half, -k); i <= std::min (half, n - 1 - k); ++i) { sum += weight[(size_t) (i + half)] * least[(size_t) (k + i)]; weights += weight[(size_t) (i + half)]; }
+        const double g = sum / weights;
+        ride.gain[(size_t) k] = g > 0.0 ? (float) std::pow (10.0, g / 20.0) : 1.0f;
+        ride.lift = std::max (ride.lift, g);
+        if (g > 0.1) ride.lifted += 0.1;
+        if (k > 0) ride.fastest = std::max (ride.fastest, std::abs (g - before) * 10.0);
+        before = g;
+    }
+    if (ride.lift <= 0.0) ride.gain.clear();
+    return ride;
+}
+
+/** Both rides, the one that raises the quiet passages first. `aim`: the loudness range to reach. */
+Ride compose (const std::vector<double>& blocks, int hop, const Settings& set, double aim)
+{
+    auto ride = raise (blocks, hop, set);
+    if (set.range <= 0.0) return ride;
+    auto moved = blocks;
+    if (! ride.gain.empty()) for (size_t k = 0; k < moved.size(); ++k) moved[k] *= (double) ride.gain[k] * ride.gain[k];
+    auto second = solve (moved, hop, aim, set.rangeFromQuiet, set.rangeTime);
+    if (second.gain.empty()) { ride.before = second.before; ride.expected = second.expected; return ride; }
+    second.lift = ride.lift; second.lifted = ride.lifted;
+    if (! ride.gain.empty()) for (size_t k = 0; k < second.gain.size(); ++k) second.gain[k] *= ride.gain[k];
+    return second;
+}
+
 std::string render (const fs::path& input, const fs::path& masterPath, const fs::path& deltaPath, const Settings& set, const Analysis& file,
                     Result& res, const Ride* ride, Progress* progress)
 {
@@ -393,8 +466,21 @@ std::string analyse (const fs::path& input, Analysis& a, Progress* progress)
     return {};
 }
 
-Estimate estimate (const Analysis& a, double gainDb, double ceilingDb)
+Ride plan (const Analysis& a, const Settings& set) { return compose (a.blocks, a.hop, set, set.range - 0.1); }
+
+Quiet quietOf (const std::vector<const Analysis*>& files)
 {
+    std::vector<const std::vector<double>*> blocks;
+    for (const auto* f : files) blocks.push_back (&f->blocks);
+    const double loudness = integratedOf (blocks);
+    if (loudness <= -70.0) return {};
+    const double below = std::clamp (std::round (loudness - 3.0), -50.0, -12.0);
+    return { below, std::max (-75.0, below - 27.0) };
+}
+
+Estimate estimate (const Analysis& a, double gainDb, double ceilingDb, const Ride* ride)
+{
+    const bool rode = ride != nullptr && ! ride->gain.empty();
     Estimate e;
     const float level = (float) fromDb (ceilingDb - gainDb);   // on the file as it is
     const double point = a.rate > 0.0 ? a.bucket / a.rate : 0.001;
@@ -402,7 +488,7 @@ Estimate estimate (const Analysis& a, double gainDb, double ceilingDb)
     int run = 0, since = 1 << 20, longest = 0, total = 0;
     for (size_t i = 0; i < a.high.size(); ++i)
     {
-        const float top = std::max (a.high[i], -a.low[i]);
+        const float top = std::max (a.high[i], -a.low[i]) * (rode ? ride->at ((uint64_t) i * (uint64_t) a.bucket) : 1.0f);
         highest = std::max (highest, top);
         if (top > level)
         {
@@ -421,15 +507,21 @@ Estimate estimate (const Analysis& a, double gainDb, double ceilingDb)
 
 std::string process (const fs::path& input, const fs::path& master, const fs::path& delta, const Settings& set, const Analysis& file, Result& res, Progress* progress)
 {
-    if (set.range <= 0.0) return render (input, master, delta, set, file, res, nullptr, progress);
+    if (set.range <= 0.0)
+    {
+        const auto ride = plan (file, set);
+        if (const auto error = render (input, master, delta, set, file, res, &ride, progress); ! error.empty()) return error;
+        res.ride = ride;
+        return {};
+    }
     Ride ride;
     double aim = set.range - 0.1;
     for (int attempt = 0; attempt < 3; ++attempt)
     {
-        ride = solve (file.blocks, file.hop, aim, set.rangeFromQuiet, set.rangeTime);
+        ride = compose (file.blocks, file.hop, set, aim);
         if (const auto error = render (input, master, delta, set, file, res, &ride, progress); ! error.empty()) return error;
         res.ride = ride;
-        if (ride.gain.empty() || ! ride.reached || res.rangeOut <= set.range + 0.005) break;
+        if ((ride.up <= 0.0 && ride.down >= 0.0) || ! ride.reached || res.rangeOut <= set.range + 0.005) break;
         aim -= res.rangeOut - set.range + 0.1;
     }
     return {};
@@ -569,6 +661,7 @@ std::string describe (const std::string& fileName, const std::string& masterName
         add (", mid/side");
         if (std::abs (set.protect) >= 0.5) add (" (%s protected %s%%)", set.protect > 0 ? "side" : "mid", num (std::abs (set.protect), 0).c_str());
     }
+    if (set.lift > 0.0) add (", quiet passages raised by %s dB at most (%s%% of the way to %s LUFS, held under %s LUFS)", num (set.lift).c_str(), num (set.liftStrength, 0).c_str(), num (set.liftBelow).c_str(), num (set.liftFloor).c_str());
     if (set.range > 0.0) add (", loudness range %s LU at most", num (set.range).c_str());
     if (set.loudness < 0.0) add (", gain found for %s LUFS", num (set.loudness).c_str());
     add ("\n\n                        original      master\n");
@@ -576,9 +669,14 @@ std::string describe (const std::string& fileName, const std::string& masterName
     add ("  integrated loudness  %8s    %8s   LUFS\n", lufs (a.integrated).c_str(), lufs (r.lufsOut).c_str());
     add ("  loudness range       %8s    %8s   LU\n\n", lufs (a.range).c_str(), lufs (r.rangeOut).c_str());
 
+    if (set.lift > 0.0)
+    {
+        if (r.ride.lift <= 0.05) add ("  quiet passages: none stays under %s LUFS long enough to be raised.\n\n", num (set.liftBelow).c_str());
+        else add ("  quiet passages raised         : by %s dB at most, over %s; the loud ones are untouched\n\n", num (r.ride.lift).c_str(), length (r.ride.lifted).c_str());
+    }
     if (set.range > 0.0)
     {
-        if (! rode) add ("  loudness range: already within %s LU, nothing was moved.\n\n", num (set.range).c_str());
+        if (r.ride.up <= 0.0 && r.ride.down >= 0.0) add ("  loudness range: already within %s LU, nothing was moved.\n\n", num (set.range).c_str());
         else
         {
             add ("  loudness range ride           : ");

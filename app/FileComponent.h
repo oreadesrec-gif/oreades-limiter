@@ -40,6 +40,7 @@ public:
     void setFile (const Analysis*);
     void setResult (const Result*);              // null: none, or no longer that of the settings
     void setLevels (double gainDb, double ceilingDb);
+    void setRide (const limiter::offline::Ride&);   // the slow gain ahead of the limiter, drawn above the waveform
     void showAll();
     void showEvent (const Event&);
     void clearSelection() { selected = false; repaint(); }
@@ -65,12 +66,13 @@ private:
 
     const Analysis* file = nullptr;
     const Result* result = nullptr;
+    limiter::offline::Ride ride;
     double gain = 1.0, ceiling = 0.891, from = 0.0, span = 1.0, dragFrom = 0.0;
-    float filePeak = 1.0f;
+    float filePeak = 1.0f, riddenPeak = 0.0f;
     bool stale = true, selected = false;
     double selectedFrom = 0.0, selectedLength = 0.0, playedAt = -1.0;
     bool drawing = false;
-    std::vector<float> fileLow, fileHigh, masterLow, masterHigh, clipTop, bandTop, wideTop;   // one per pixel across
+    std::vector<float> fileLow, fileHigh, masterLow, masterHigh, clipTop, bandTop, wideTop, rideDb;   // one per pixel across
 };
 
 /** Every place where the limiter worked. */
@@ -142,6 +144,9 @@ public:
     Settings settings() const;
     void setGain (double dB) { knobs[0].slider.setValue (dB, juce::sendNotificationSync); }
     void setLoudness (double lufs);
+    /** Raises the passages under `below` LUFS by `dB` at most; 0: they are left as they are. */
+    void setLift (double dB, double below = 0.0, double strength = 50.0);
+    void showWhole() { wave.clearSelection(); wave.showAll(); }
     void takeSuggestion();
     int size() const noexcept { return (int) items.size(); }
     const Item& item (int i) const { return items[(size_t) i]; }
@@ -189,6 +194,7 @@ private:
     void showFigures();
     void showTrack (bool keepPlace);
     void showSuggestion();
+    void planRide();
     void showTransport();
     void updateLoop();
     void answer (bool saysMaster);
@@ -207,7 +213,8 @@ private:
     std::array<Knob, 4> knobs;
     juce::Slider softness, spared, range, loudness;
     juce::Label softnessName, releaseName;
-    juce::ToggleButton midSide, rangeOn, loudnessOn, writeDelta;
+    juce::ToggleButton midSide, rangeOn, loudnessOn, liftOn, writeDelta;
+    std::array<juce::Slider, 5> lift;             // most, under, strength, room, time
     Choices release { { "Steady", "Short", "Fitted" },
                       { "Holds the gain for as long as the sound is held, so that it does not breathe with the beats of a chord (organ, strings, choir). The steadiest, and the least loud: on a dense passage it takes about 1 to 1.5 LU more.",
                         "After a short, isolated peak the gain comes back in a few milliseconds. A held note keeps its slow release.",
@@ -237,6 +244,9 @@ private:
     juce::TooltipWindow tooltips { this, 600 };
     std::unique_ptr<juce::FileChooser> chooser;
     int current = -1;
+    limiter::offline::Ride planned;               // the ride the settings ask for, on the track shown
+    const Analysis* plannedFor = nullptr;
+    std::array<double, 8> plannedWith {};
     double album = -100.0;       // integrated loudness of all the masters together
     std::unique_ptr<Job> job;
 

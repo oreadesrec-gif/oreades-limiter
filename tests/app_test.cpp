@@ -168,6 +168,20 @@ int main (int argc, char** argv)
         window.startBlindTest (false);
     }
 
+    // --- raising the quiet passages: seen before rendering, and found in the master
+    window.showWhole();
+    window.setLift (6.0, -17.0, 80.0);
+    window.process();
+    wait();
+    picture ("-lift.png");
+    {
+        const auto* lifted = window.lastResult();
+        check (lifted != nullptr && lifted->ride.lift > 1.0 && lifted->ride.lifted > 5.0 && lifted->peakOut <= -1.0 + 0.02 && window.audio().hasMaster(), "the quiet passages are raised, under the same ceiling");
+    }
+    window.setLift (0.0);
+    window.process();
+    wait();
+
     window.setGain (2.0);
     check (window.lastResult() == nullptr && ! window.audio().hasMaster(), "a setting moved: the results of the old settings are put away");
 
