@@ -46,6 +46,9 @@ public:
     void setClip (float keep) noexcept          { clipTarget = keep; }
     /** 0 = a hard clip, 1 = a curve as deep under the clip level as the crest is over it. */
     void setClipSoftness (float amount) noexcept { clipSoftness = amount; }
+    /** Seconds over the ceiling, around a crest, up to which the clipper works at
+        full depth, and from which it leaves the crest to the limiter. */
+    void setClipTimes (float fullUpTo, float noneFrom) noexcept { clipShort = fullUpTo; clipLong = noneFrom; }
     /** Off: a band loses the same on both channels. On: its middle and its sides
         each lose according to their own share of the peak. */
     void setMidSide (bool on) noexcept          { midSide = on; }
@@ -108,7 +111,7 @@ private:
     GainSmoother wideSmoother;
 
     float gain = 1.0f, clip = 1.0f;
-    std::atomic<float> gainTarget { 1.0f }, ceiling { 0.891f }, selectivity { 0.6f }, clipTarget { 1.0f }, clipSoftness { 0.0f };
+    std::atomic<float> gainTarget { 1.0f }, ceiling { 0.891f }, selectivity { 0.6f }, clipTarget { 1.0f }, clipSoftness { 0.0f }, clipShort { 0.001f }, clipLong { 0.0035f };
     std::atomic<float> midSideBias { 0.0f };
     std::atomic<bool> midSide { false };
     std::vector<float> outOriginal[2], outDriven[2];

@@ -272,6 +272,7 @@ Engine::Output Engine::process (float* left, float* right, int numSamples) noexc
     const float clipGoal = clipTarget.load (std::memory_order_relaxed);
     const float clipStep = (clipGoal - clip) / (float) std::max (1, numSamples);
     const float softness = std::clamp (clipSoftness.load (std::memory_order_relaxed), 0.0f, 1.0f);
+    clipper.setTimes (clipShort.load (std::memory_order_relaxed), clipLong.load (std::memory_order_relaxed));
     const int stageDelay = TruePeak::kHalf + wideSmoother.delay();
 
     for (int i = 0; i < numSamples; ++i)

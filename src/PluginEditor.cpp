@@ -493,8 +493,8 @@ LimiterEditor::LimiterEditor (LimiterProcessor& p)
 
     const char* ids[] { "gain", "clip", "ceiling", "selectivity" };
     const char* names[] { "Gain", "Écrêtage", "Plafond", "Sélectivité" };
-    const char* hints[] { "Pousse vers le plafond", "Au plus, par crête", "Crête vraie maximale", "Large bande ou ciblé" };
-    const char* tips[] { "", "Rabote le sommet de chaque crête avant le limiteur, de cette profondeur au plus et jamais sous le plafond. Le limiteur prend le reste. À 0 dB, rien n'est écrêté.", "", "" };
+    const char* hints[] { "Pousse vers le plafond", "Crêtes courtes seulement", "Crête vraie maximale", "Large bande ou ciblé" };
+    const char* tips[] { "", "Rabote le sommet des crêtes courtes avant le limiteur, de cette profondeur au plus et jamais sous le plafond. Une crête qui dure (note grave tenue, voix) est laissée au limiteur : l'écrêter hacherait ce qui se trouve dessus. À 0 dB, rien n'est écrêté.", "", "" };
     for (size_t i = 0; i < knobs.size(); ++i)
     {
         auto& k = knobs[i];

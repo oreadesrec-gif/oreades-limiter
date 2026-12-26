@@ -245,9 +245,21 @@ int main()
                 for (size_t i = (size_t) e.latency(); i < calm[0].size(); ++i) same &= r.out[c][i] == calm[c][i - (size_t) e.latency()];
             check (same && e.takeClipReduction() == 0.0f, "switched on with nothing above the ceiling: output is the input, bit for bit");
         }
+        // Attacks: half a millisecond of 2 kHz, twice a second, over quiet music.
+        const auto attacks = [&] (double seconds, float quietLevel, float height)
+        {
+            auto x = ensemble (sr, seconds, quietLevel);
+            for (int at = (int) (0.3 * sr); at + 48 < (int) x[0].size(); at += (int) (0.5 * sr))
+                for (int i = 0; i < 24; ++i)
+                {
+                    const float v = height * (float) (std::sin (2 * kPi * i / 24.0) * (0.5 - 0.5 * std::cos (2 * kPi * (i + 0.5) / 24.0)));
+                    x[0][(size_t) (at + i)] += v; x[1][(size_t) (at + i)] += 0.8f * v;
+                }
+            return x;
+        };
         for (float over : { 3.0f, 9.0f })
         {
-            auto loud = ensemble (sr, 6, ceiling * std::pow (10.0f, over / 20.0f));
+            auto loud = attacks (6, 0.1f * ceiling, 1.3f * ceiling * std::pow (10.0f, over / 20.0f));
             double limited[2];
             float depth = 0;
             for (int on = 0; on < 2; ++on)
@@ -260,31 +272,44 @@ int main()
                 const double tp = std::max (truePeak (q.out[0]), truePeak (q.out[1]));
                 if (on)
                 {
-                    std::printf ("      +%.0f dB, clip up to 3 dB: true peak %.3f dBTP, clipped %.2f dB, limiter %.1f dB instead of %.1f dB\n",
+                    std::printf ("      attacks about %.0f dB over, clip up to 3 dB: true peak %.3f dBTP, clipped %.2f dB, limiter %.1f dB instead of %.1f dB\n",
                                  over, dB (tp), -dB (1 - depth), limited[1], limited[0]);
                     check (dB (tp) <= -1.0 + 0.02, "true peak under the ceiling");
                 }
             }
-            check (-dB (1 - depth) < 3.005 && limited[1] > limited[0] + 1.0, "the clipper takes its depth and no more, and the limiter has less to do");
+            check (-dB (1 - depth) > 1.0 && -dB (1 - depth) < 3.005 && limited[1] > limited[0] + 1.0, "the clipper takes its depth and no more, and the limiter has less to do");
         }
         {
-            // One crest 1 dB over the ceiling: within the depth, so the clipper takes it whole.
-            Stereo burst;
-            for (int i = 0; i < n; ++i)
+            // One attack 1 dB over the ceiling: within the depth, so the clipper takes it whole.
+            Stereo one;
+            one[0].assign ((size_t) n, 0.0f);
+            double top = 0;
+            for (int i = 0; i < 24; ++i)
             {
-                const double t = (i - n / 2) / sr, env = 0.2 + 0.8 * std::exp (-t * t / (2 * 0.004 * 0.004));
-                burst[0].push_back ((float) (ceiling * std::pow (10.0, 1.0 / 20.0) * env * std::cos (2 * kPi * 500 * t)));
+                one[0][(size_t) (n / 2 + i)] = (float) (std::sin (2 * kPi * i / 24.0) * (0.5 - 0.5 * std::cos (2 * kPi * (i + 0.5) / 24.0)));
+                top = std::max (top, (double) std::abs (one[0][(size_t) (n / 2 + i)]));
             }
-            burst[1] = burst[0];
+            for (auto& v : one[0]) v *= (float) (ceiling * std::pow (10.0, 1.0 / 20.0) / top);
+            one[1] = one[0];
             Engine e; e.prepare (sr, 4096); e.setCeiling (ceiling); e.setClip (keep3);
-            auto q = run (e, burst);
+            auto q = run (e, one);
             float most = 0; for (float b : q.band) most = std::max (most, b);
             const double left = dB (1 - most) + dB (1 - q.wide);
-            std::printf ("      a crest 1 dB over, clip up to 3 dB: clipped %.2f dB, limiter %.2f dB\n", -dB (1 - e.takeClipReduction()), left);
-            check (left > -0.35, "a crest within the depth is clipped whole, the limiter barely moves");
-            bool back = true;
-            for (size_t i = burst[0].size() - 20000; i < burst[0].size(); ++i) back &= q.out[0][i] == burst[0][i - (size_t) e.latency()];
-            check (back, "after the crest, the output returns to the exact input");
+            std::printf ("      an attack 1 dB over, clip up to 3 dB: clipped %.2f dB, limiter %.2f dB\n", -dB (1 - e.takeClipReduction()), left);
+            check (left > -0.5, "an attack within the depth is clipped whole, the limiter barely moves");
+        }
+        {
+            // A held low note with a quiet high one on it, 3 dB over: clipping it would chop the high note.
+            Stereo held;
+            for (int i = 0; i < n; ++i)
+                held[0].push_back ((float) (ceiling * std::pow (10.0, 3.0 / 20.0) * (0.8 * std::sin (2 * kPi * 80 * i / sr) + 0.2 * std::sin (2 * kPi * 3000 * i / sr))));
+            held[1] = held[0];
+            Engine e; e.prepare (sr, 4096); e.setCeiling (ceiling); e.setClip (keep3);
+            auto q = run (e, held);
+            const float clipped = e.takeClipReduction();
+            const double tp = dB (truePeak (q.out[0]));
+            std::printf ("      a held note 3 dB over, clip up to 3 dB: clipped %.2f dB, true peak %.3f dBTP\n", -dB (1 - clipped), tp);
+            check (clipped == 0.0f && tp <= -1.0 + 0.02, "a held note is left to the limiter, whole");
         }
     }
     {

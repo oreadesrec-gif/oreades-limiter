@@ -211,7 +211,7 @@ struct PeakMeter
 
 struct Settings
 {
-    double gain = 0.0, ceiling = -1.0, selectivity = 60.0, clip = 0.0, softness = 0.0, protect = 0.0;
+    double gain = 0.0, ceiling = -1.0, selectivity = 60.0, clip = 0.0, softness = 0.0, protect = 0.0, shortCrest = 1.0, longCrest = 3.5;
     bool midSide = false, delta = true, as24 = false;
 };
 
@@ -233,6 +233,7 @@ std::string render (const fs::path& input, const fs::path& masterPath, const fs:
     engine.setSelectivity ((float) (set.selectivity * 0.01));
     engine.setClip ((float) fromDb (-set.clip));
     engine.setClipSoftness ((float) (set.softness * 0.01));
+    engine.setClipTimes ((float) (set.shortCrest * 0.001), (float) (set.longCrest * 0.001));
     engine.setMidSide (set.midSide);
     engine.setMidSideBias ((float) (set.protect * 0.01));
     engine.prepare (in.rate, kBlock);
@@ -411,6 +412,8 @@ void usage()
                  "  --selectivite 60    de 0 à 100 %% (60 par défaut)\n"
                  "  --ecretage 2        profondeur d'écrêtage en dB (0 par défaut : coupé)\n"
                  "  --douceur 50        douceur de l'écrêtage, de 0 à 100 %% (0 par défaut : dur)\n"
+                 "  --crete-courte 1    durée de dépassement, en ms, jusqu'à laquelle une crête est écrêtée à pleine profondeur\n"
+                 "  --crete-longue 3,5  durée, en ms, à partir de laquelle elle est laissée au limiteur\n"
                  "  --mid-side          centre et côtés traités séparément\n"
                  "  --epargner 60       en mid/side : de -100 (centre épargné) à 100 (côtés épargnés)\n"
                  "  --sortie chemin     début du nom des fichiers écrits (par défaut : à côté du fichier)\n"
@@ -445,6 +448,8 @@ int run (const std::vector<fs::path>& args)
         else if (a == "--selectivite" || a == "--selectivity") ok = value (0.0, 100.0, set.selectivity);
         else if (a == "--ecretage" || a == "--clip") ok = value (0.0, 6.0, set.clip);
         else if (a == "--douceur" || a == "--softness") ok = value (0.0, 100.0, set.softness);
+        else if (a == "--crete-courte") ok = value (0.0, 1000.0, set.shortCrest);
+        else if (a == "--crete-longue") ok = value (0.0, 1000.0, set.longCrest);
         else if (a == "--epargner" || a == "--protect") ok = value (-100.0, 100.0, set.protect);
         else if (a == "--mid-side") set.midSide = true;
         else if (a == "--24") set.as24 = true;

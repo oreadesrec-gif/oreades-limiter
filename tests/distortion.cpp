@@ -47,10 +47,11 @@ static double around (std::vector<double>& p, int bin, bool erase)
 static double dB (double r) { return 10 * std::log10 (std::max (r, 1e-20)); }
 
 struct Tone { double hz, amp; };
-static std::vector<double> render (double sr, const std::vector<Tone>& tones, float sel, float clip = 1.0f, float soft = 0.0f)
+static std::vector<double> render (double sr, const std::vector<Tone>& tones, float sel, float clip = 1.0f, float soft = 0.0f, bool anyLength = true)
 {
     Engine e; e.prepare (sr, 1024);
     e.setCeiling (std::pow (10.0f, -0.05f)); e.setSelectivity (sel); e.setClip (clip); e.setClipSoftness (soft);
+    if (anyLength) e.setClipTimes (1000.0f, 2000.0f);   // to measure the clipper itself, on a held tone
     const int n = (int) (6 * sr) + kSize;
     std::vector<float> l ((size_t) n), r;
     for (int i = 0; i < n; ++i) { double v = 0; for (auto& t : tones) v += t.amp * std::sin (2 * kPi * t.hz * i / sr); l[(size_t) i] = (float) v; }
@@ -88,7 +89,8 @@ int main()
                 }
     }
     // The clipper distorts on purpose: its harmonics are the price of the level.
-    // What must stay out is their folding back under 20 kHz.
+    // What must stay out is their folding back under 20 kHz. Measured on held
+    // tones, which the clipper is told to clip here: in use it leaves them alone.
     for (double sr : { 44100.0, 96000.0 })
       for (float soft : { 0.0f, 1.0f })
       {
@@ -112,6 +114,22 @@ int main()
             std::printf ("%6.0f Hz   %7.1f %7.1f | %7.1f\n", want, dB (low / f), dB (upper / f), dB (alias / f));
         }
       }
+
+    // Why it leaves them alone: a loud low tone with a quiet high one on it, 3 dB over.
+    std::printf ("\n44100 Hz, a quiet high tone on a loud low one, 3 dB over: what is neither, around the high tone (dB re that tone) | elsewhere (dB re the low tone)\n");
+    for (auto t : { std::array<double, 3> { 60, 7000, 0.25 }, { 100, 3000, 0.25 }, { 40, 10000, 0.1 } })
+        for (int mode = 0; mode < 3; ++mode)
+        {
+            const int a = (int) std::lround (t[0] * kSize / 44100) | 1, b = (int) std::lround (t[1] * kSize / 44100) | 1;
+            const double g = ceiling * std::pow (10, 0.15) / (1 + t[2]);
+            auto p = spectrum (render (44100, { { a * 44100.0 / kSize, g }, { b * 44100.0 / kSize, g * t[2] } }, mode == 0 ? 1.0f : 0.6f, mode == 0 ? 1.0f : 0.5f, 0.0f, mode == 1));
+            const double low = around (p, a, true), high = around (p, b, true);
+            const int edge = (int) (20000.0 * kSize / 44100), span = 40 * a;
+            double close = 0, rest = 0;
+            for (int i = 1; i < edge; ++i) (std::abs (i - b) <= span ? close : rest) += p[(size_t) i];
+            std::printf ("%5.0f + %5.0f Hz  %-34s %7.1f | %7.1f\n", t[0], t[1],
+                         mode == 0 ? "limiter alone" : mode == 1 ? "clipper on every crest" : "clipper on short crests only", dB (close / high), dB (rest / low));
+        }
 
     std::printf ("\n44100 Hz, two tones, +3 dB: everything that is not the tones\n");
     for (auto t : { std::array<double, 3> { 60, 7000, 0.25 }, { 440, 660, 1.0 }, { 13000, 14000, 1.0 }, { 100, 1000, 1.0 } })

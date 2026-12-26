@@ -51,6 +51,15 @@ private:
     never below the floor. A crest 5 dB over the floor with a depth of 2 dB loses
     2 dB here and leaves 3 dB to the limiter; a crest 1 dB over is clipped whole.
 
+    Only short crests are clipped. A clipper flattens everything that sits on a
+    crest: on an attack that lasts a fraction of a millisecond nothing has time
+    to be heard missing, but on a held low note the high notes above it are
+    chopped at the rate of the low one. So the depth depends on how long the
+    signal keeps coming over the floor around the crest, gaps of less than a
+    millisecond included (a high note riding on a low crest comes over in many
+    short tips): full depth up to one millisecond, none from three and a half,
+    where the limiter does better.
+
     The clip level follows the height of each crest, read ahead and smoothed, and
     is flat around the crest itself. With some softness the corner of the clip
     becomes a curve: it starts under the level, as far as the softness says of
@@ -131,6 +140,13 @@ public:
         ahead = smooth - 1 + (reach - 1) / 2;
         total = kTaps / 2 + ahead + kReach;
 
+        // Time over the floor: counted over the same `reach`, then averaged so
+        // that it is centred on the same sample as the crest height.
+        rate = sampleRate;
+        gap = std::max (1, (int) std::lround (kGap * sampleRate));
+        overFlags.assign ((size_t) reach, 0);
+        overCounts.assign ((size_t) (2 * smooth - 1), 0);
+
         for (int c = 0; c < 2; ++c)
         {
             in[c].prepare (total + kTaps + 8);
@@ -147,6 +163,10 @@ public:
             std::fill (height[c].begin(), height[c].end(), 0.0f);
             lastTop[c] = 0.0f;
         }
+        std::fill (overFlags.begin(), overFlags.end(), 0);
+        std::fill (overCounts.begin(), overCounts.end(), 0);
+        flagPos = countPos = overCount = overSum = 0;
+        sinceOver = 1 << 30;
         pass.reset();
         highest.reset();
         level.reset();
@@ -156,6 +176,14 @@ public:
     }
 
     int delay() const noexcept { return total; }
+
+    /** Seconds over the floor, around a crest, up to which it is clipped at full
+        depth, and from which it is not clipped at all. */
+    void setTimes (float fullUpTo, float noneFrom) noexcept
+    {
+        shortTime = std::max (0.0f, fullUpTo);
+        longTime = std::max (shortTime + 1.0e-5f, noneFrom);
+    }
 
     /** One sample in, the sample of `delay()` ago out. `keep` is what is left of a
         crest at full depth (1 = nothing clipped), `floor` the level never clipped
@@ -184,10 +212,25 @@ public:
         }
         if (++overPos > ahead) overPos = 0;   // now on the sample read `ahead` ago
 
+        // How long the signal is over the floor around that sample, and what
+        // depth that leaves: all of it for a short crest, none for a long one.
+        sinceOver = top > floor ? 0 : std::min (sinceOver, 1 << 29) + 1;
+        const int over = sinceOver < gap ? 1 : 0;   // over the floor, or just back under it
+        overCount += over - overFlags[(size_t) flagPos];
+        overFlags[(size_t) flagPos] = (unsigned char) over;
+        if (++flagPos >= (int) overFlags.size()) flagPos = 0;
+        overSum += overCount - overCounts[(size_t) countPos];
+        overCounts[(size_t) countPos] = overCount;
+        if (++countPos >= (int) overCounts.size()) countPos = 0;
+        const float overTime = std::max (0.0f, (float) ((double) overSum / ((double) overCounts.size() * rate)) - kGap);
+        const float share = std::clamp ((longTime - overTime) / (longTime - shortTime), 0.0f, 1.0f);
+        keep = 1.0f - share * (1.0f - keep);
+
         // The clip level for those points. It is never under the floor, so where
         // there is no crest nothing stands above it. The curve starts `knee`
         // under the level, and not so low that a quiet signal would reach it.
         const float crest = level.process (highest.process (top > floor ? std::min (top, kHighest) : 0.0f));
+        const bool clipping = crest > 0.0f && keep < 1.0f;   // else the level is the crest itself
         const float now = crest > 0.0f ? std::max (floor, keep * crest) : floor;
         const float knee = crest > 0.0f ? std::max (0.0f, std::min (softness * (crest - now), now - 0.45f * floor)) : 0.0f;
         const float from = lastLevel > 0.0f ? lastLevel : now, fromKnee = lastKnee;
@@ -195,7 +238,7 @@ public:
         lastKnee = knee;
 
         pass.outPos = (pass.outPos + 1) & kMask;
-        if (crest > 0.0f || pass.open)
+        if (clipping || pass.open)
         {
             pass.open = false;
             const int nextSlot = overPos == ahead ? 0 : overPos + 1;
@@ -206,7 +249,7 @@ public:
                 const float here = height[c][(size_t) overPos], next = height[c][(size_t) nextSlot];
                 const bool hot = std::max ({ lastTop[c], here, next }) > 0.7f * start;
                 lastTop[c] = here;
-                shave (c, hot ? in[c].at (pos, kTaps - 1 + ahead) : nullptr, from, now, fromKnee, knee, keep);
+                shave (c, hot && clipping ? in[c].at (pos, kTaps - 1 + ahead) : nullptr, from, now, fromKnee, knee, keep);
             }
         }
         else pass.rest();
@@ -225,6 +268,7 @@ public:
 
 private:
     static constexpr float kHighest = 64.0f;   // keeps the sums of the smoother within 64 bits
+    static constexpr float kGap = 0.001f;      // seconds under the floor that still count as over it
     static constexpr int kSteps = 256;         // positions of a corner between two samples
     static constexpr int kMask = 127;          // samples being built, less one: more than 2 * kReach
 
@@ -349,6 +393,12 @@ private:
     }
 
     int fine = 16, ahead = 0, total = 0;
+    double rate = 48000.0;
+    float shortTime = 0.001f, longTime = 0.0035f;
+    int gap = 48, sinceOver = 1 << 30;
+    std::vector<unsigned char> overFlags;   // was each of the last samples over the floor?
+    std::vector<int> overCounts;            // how many were, at each of the last samples
+    int flagPos = 0, countPos = 0, overCount = 0, overSum = 0;
     int pos = 0, overPos = 0, loudAge = 1 << 30;
     float lastLevel = 0.0f, lastKnee = 0.0f, lastTop[2] {};
     Pass pass;

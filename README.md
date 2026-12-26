@@ -1,6 +1,6 @@
 # Oreades Limiter
 
-Limiteur de mastering VST3 qui baisse d'abord les fréquences responsables de chaque crête, au lieu de tout le signal. Version 0.4.
+Limiteur de mastering VST3 qui baisse d'abord les fréquences responsables de chaque crête, au lieu de tout le signal. Version 0.5.
 
 ## Installer
 
@@ -14,7 +14,7 @@ Au même endroit, `Oreades-Render-Windows` contient `oreades-render.exe`, qui ap
 | | |
 |---|---|
 | **Gain** | Pousse le signal vers le plafond, de 0 à 18 dB |
-| **Écrêtage** | Rabote le sommet de chaque crête avant le limiteur, de 0 à 6 dB au plus par crête et jamais sous le plafond. Le limiteur prend le reste. À 0 dB, rien n'est écrêté |
+| **Écrêtage** | Rabote le sommet des crêtes courtes avant le limiteur, de 0 à 6 dB au plus par crête et jamais sous le plafond. Le limiteur prend le reste, et toutes les crêtes qui durent. À 0 dB, rien n'est écrêté |
 | **Douceur** | Sous Écrêtage. 0 % : écrêtage dur. Plus haut, l'angle devient une courbe qui commence sous le niveau d'écrêtage, d'autant plus bas que la crête dépasse. La crête finit à la même hauteur, avec moins d'harmoniques aiguës |
 | **Plafond** | Crête vraie maximale, de -6 à 0 dBTP |
 | **Sélectivité** | 0 % : limiteur large bande. 100 % : les bandes qui font la crête prennent toute la réduction possible, 6 dB au plus par bande |
@@ -25,7 +25,7 @@ Au même endroit, `Oreades-Render-Windows` contient `oreades-render.exe`, qui ap
 
 ## Fonctionnement
 
-0. Écrêtage, s'il est réglé au-dessus de 0 dB. Le niveau d'écrêtage suit la hauteur de chaque crête : une crête à 5 dB au-dessus du plafond avec 2 dB d'écrêtage perd 2 dB ici et 3 dB dans le limiteur ; une crête à 1 dB au-dessus est écrêtée entièrement.
+0. Écrêtage, s'il est réglé au-dessus de 0 dB. Le niveau d'écrêtage suit la hauteur de chaque crête : une crête à 5 dB au-dessus du plafond avec 2 dB d'écrêtage perd 2 dB ici et 3 dB dans le limiteur ; une crête à 1 dB au-dessus est écrêtée entièrement. Seules les crêtes courtes sont écrêtées : pleine profondeur si le signal repasse le plafond pendant 1 ms au plus autour de la crête (les trous de moins de 1 ms comptent comme du dépassement), plus rien à partir de 3,5 ms.
 1. Un banc de 22 filtres à phase linéaire (2 ERB de large) découpe le signal en bandes dont la somme redonne le signal.
 2. Quand une crête vraie passe le plafond, la valeur de chaque bande à cet instant est sa part de la crête. La réduction est répartie selon ces parts, aux moindres carrés.
 3. Sortie = entrée retardée - somme (réduction x bande). Sans réduction, la sortie est l'entrée au bit près (gain à 0 dB).
@@ -40,6 +40,8 @@ Le banc de filtres est la partie coûteuse. Il ne tourne qu'autour d'une crête 
 ## Mesures
 
 Son tenu de 30 Hz à 14 kHz, 3 et 6 dB de réduction, à 44,1 et 96 kHz (`distortion`) : harmoniques sous -145 dB, repliement sous -135 dB. La version 0.1 avait -37 dB d'harmoniques à 30 Hz en large bande : le gain remontait entre deux crêtes de la même onde. Il attend maintenant 20 ms avant de remonter.
+
+Pourquoi seulement les crêtes courtes : un écrêteur aplatit tout ce qui se trouve sur la crête. Un grave tenu avec un aigu faible posé dessus, 3 dB au-dessus du plafond (60 Hz + 7 kHz) : écrêté, l'aigu est haché au rythme du grave, avec des résidus à -7 dB par rapport à lui ; laissé au limiteur par la règle de durée, -141 dB, comme sans écrêteur. Les mesures qui suivent sont faites sur des sons tenus, en forçant l'écrêteur à les traiter.
 
 L'écrêteur déforme par nature : un son pur dépassant de 3 dB et écrêté entièrement a -17 dB d'harmoniques. Ce qui doit rester absent, c'est leur repliement dans l'audible : -140 dB à 1 kHz, -121 dB à 6 kHz, -100 dB à 14 kHz (à 44,1 kHz). Pour y arriver, la partie retirée est calculée sur des segments de droite entre des points suréchantillonnés 16 fois, et chaque angle passe exactement par le filtre passe-bas. Un écrêtage simple suréchantillonné 4 fois donnait -55 dB à 6 kHz.
 
@@ -60,6 +62,8 @@ Après l'écrêtage, le sommet d'une crête remonte un peu au-dessus du niveau v
 ## Rendre un fichier
 
     oreades-render fichier.wav --gain 4 --plafond -1 --selectivite 60 --ecretage 2 --douceur 50 --mid-side --epargner 60
+
+`--crete-courte 1 --crete-longue 3,5` change les deux durées de l'écrêteur, en millisecondes, pour les essayer à l'oreille.
 
 Écrit `fichier.master.wav` et `fichier.delta.wav` à côté du fichier (master + delta = le fichier avec son gain), et affiche la crête vraie et la sonie avant et après, la sonie prise par le limiteur, la part d'échantillons modifiés, le niveau de ce qui est retiré et la réduction la plus forte. Fichiers mono ou stéréo, 16, 24 ou 32 bits, RF64 compris. Sortie en 32 bits flottant, ou en 24 bits sans dither avec `--24`. Sans réglage, la commande affiche la liste complète.
 
