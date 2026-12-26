@@ -15,11 +15,11 @@ inline juce::Font font (float height, int weight = 400)
     return juce::Font (juce::FontOptions (weight >= 600 ? semibold : weight >= 500 ? medium : regular).withPointHeight (height));
 }
 
-inline juce::String fr (const char* utf8) { return juce::String::fromUTF8 (utf8); }
+inline juce::String utf8 (const char* text) { return juce::String::fromUTF8 (text); }
 
 inline juce::String number (float v, int decimals = 1)
 {
     auto s = juce::String (std::abs (v) < 0.5f * std::pow (10.0f, (float) -decimals) ? 0.0f : v, decimals);
-    return s.replaceCharacter ('.', ',').replace ("-", fr ("\xe2\x88\x92"));
+    return s.replace ("-", utf8 ("\xe2\x88\x92"));   // a true minus sign
 }
 }

@@ -1,6 +1,6 @@
 # Oreades Limiter
 
-Limiteur de mastering VST3 qui baisse d'abord les fréquences responsables de chaque crête, au lieu de tout le signal. Version 0.6.
+Limiteur de mastering VST3 qui baisse d'abord les fréquences responsables de chaque crête, au lieu de tout le signal. Version 0.6.1. Le plugin et l'outil de rendu sont en anglais ; les réglages ci-dessous portent leurs noms à l'écran.
 
 ## Installer
 
@@ -14,15 +14,15 @@ Au même endroit, `Oreades-Render-Windows` contient `oreades-render.exe`, qui ap
 | | |
 |---|---|
 | **Gain** | Pousse le signal vers le plafond, de 0 à 18 dB |
-| **Écrêtage** | Rabote le sommet des crêtes courtes avant le limiteur, de 0 à 6 dB au plus par crête et jamais sous le plafond. Le limiteur prend le reste, et toutes les crêtes qui durent. À 0 dB, rien n'est écrêté |
-| **Douceur** | Sous Écrêtage. 0 % : écrêtage dur. Plus haut, l'angle devient une courbe qui commence sous le niveau d'écrêtage, d'autant plus bas que la crête dépasse. La crête finit à la même hauteur, avec moins d'harmoniques aiguës |
-| **Plafond** | Crête vraie maximale, de -6 à 0 dBTP |
-| **Retour** | Sous Plafond. Comment le gain remonte après une crête brève et isolée. **Long** : comme jusqu'à la 0.5, 20 ms d'attente puis 60 à 180 ms. **Court** : quelques millisecondes. **Ajusté** : la réduction s'arrête avec la crête, le gain remonte comme il est descendu. Une note tenue garde son retour lent dans les trois cas |
-| **Sélectivité** | 0 % : limiteur large bande. 100 % : les bandes qui font la crête prennent toute la réduction possible, 6 dB au plus par bande |
-| **Mid/Side** | Le centre et les côtés de chaque bande perdent chacun leur part de la crête, au lieu de baisser ensemble. Sans effet à 0 % de sélectivité |
-| **Curseur à côté de Mid/Side** | Épargne le centre ou les côtés. À « Côtés 100 % », les bandes ne touchent plus aux côtés : le centre prend la réduction, et l'étage large bande ce que le centre ne peut pas prendre |
+| **Clip** | Écrêtage. Rabote le sommet des crêtes courtes avant le limiteur, de 0 à 6 dB au plus par crête et jamais sous le plafond. Le limiteur prend le reste, et toutes les crêtes qui durent. À 0 dB, rien n'est écrêté |
+| **Softness** | Douceur, sous Clip. 0 % : écrêtage dur. Plus haut, l'angle devient une courbe qui commence sous le niveau d'écrêtage, d'autant plus bas que la crête dépasse. La crête finit à la même hauteur, avec moins d'harmoniques aiguës |
+| **Ceiling** | Plafond. Crête vraie maximale, de -6 à 0 dBTP |
+| **Release** | Retour, sous Ceiling. Comment le gain remonte après une crête brève et isolée. **Long** : comme jusqu'à la 0.5, 20 ms d'attente puis 60 à 180 ms. **Short** : quelques millisecondes. **Fitted** : la réduction s'arrête avec la crête, le gain remonte comme il est descendu. Une note tenue garde son retour lent dans les trois cas |
+| **Selectivity** | Sélectivité. 0 % : limiteur large bande. 100 % : les bandes qui font la crête prennent toute la réduction possible, 6 dB au plus par bande |
+| **Mid/Side** | Le centre (mid) et les côtés (side) de chaque bande perdent chacun leur part de la crête, au lieu de baisser ensemble. Sans effet à 0 % de sélectivité |
+| **Curseur à côté de Mid/Side** | Épargne le centre ou les côtés. À « Side 100% », les bandes ne touchent plus aux côtés : le centre prend la réduction, et l'étage large bande ce que le centre ne peut pas prendre |
 | **Master / Original / Delta** | Écoute du résultat, de l'entrée, ou de ce qui est retiré. Un rendu hors temps réel sort toujours le master |
-| **Niveau égal** | Master et original à la même sonie, pour comparer sans être trompé par le volume. Le plus fort des deux est baissé, jamais l'autre monté. La sonie est celle des trois dernières secondes, mesurée comme dans la norme BS.1770 |
+| **Equal loudness** | Niveau égal. Master et original à la même sonie, pour comparer sans être trompé par le volume. Le plus fort des deux est baissé, jamais l'autre monté. La sonie est celle des trois dernières secondes, mesurée comme dans la norme BS.1770 |
 
 ## Fonctionnement
 
@@ -36,7 +36,7 @@ En stéréo, les deux canaux partagent les mêmes réductions : l'image ne bouge
 
 Latence : environ 110 ms, annoncée à l'hôte.
 
-Le limiteur lit les crêtes 85 ms avant de les juger : il sait donc si une autre crête arrive. S'il n'en vient aucune dans les 35 ms, l'attente avant le retour ne sert à rien et elle est supprimée. S'il n'en vient aucune dans les 80 ms et que la réduction a duré peu, le retour est celui choisi par **Retour**. Plus la réduction a duré, plus le retour redevient le retour habituel : à partir de 125 ms environ, rien ne change.
+Le limiteur lit les crêtes 85 ms avant de les juger : il sait donc si une autre crête arrive. S'il n'en vient aucune dans les 35 ms, l'attente avant le retour ne sert à rien et elle est supprimée. S'il n'en vient aucune dans les 80 ms et que la réduction a duré peu, le retour est celui choisi par **Release**. Plus la réduction a duré, plus le retour redevient le retour habituel : à partir de 125 ms environ, rien ne change.
 
 Le banc de filtres est la partie coûteuse. Il ne tourne qu'autour d'une crête qui dépasse le plafond et tant qu'une bande est encore baissée, soit environ 5 secondes après une crête. Le reste du temps le limiteur ne fait que lire les crêtes.
 
@@ -64,7 +64,7 @@ Après l'écrêtage, le sommet d'une crête remonte un peu au-dessus du niveau v
 
 Retour après une crête isolée : une attaque d'une demi-milliseconde, 3 dB au-dessus du plafond, sur une musique calme. Durée pendant laquelle la sortie diffère de l'entrée de plus de -80 dB, et niveau de ce qui est retiré à plus de 5 ms de la crête, par rapport au signal :
 
-| | Long | Court | Ajusté |
+| | Long | Short | Fitted |
 |---|---|---|---|
 | Écrêteur, puis limiteur | 115 ms, -57 dB | 7 ms, -81 dB | 3,5 ms, -90 dB |
 | Bandes seules (sélectivité 100 %) | plus de 500 ms, -24 dB | 123 ms, -49 dB | 21 ms, -59 dB |
@@ -74,11 +74,11 @@ Pour comparaison, un creux de gain large bande ajusté à la crête avec 0,3 ms 
 
 ## Rendre un fichier
 
-    oreades-render fichier.wav --gain 4 --plafond -1 --selectivite 60 --ecretage 2 --douceur 50 --mid-side --epargner 60
+    oreades-render file.wav --gain 4 --ceiling -1 --selectivity 60 --clip 2 --softness 50 --mid-side --protect 60
 
-`--retour long`, `court` ou `ajuste` choisit le retour après une crête isolée. `--crete-courte 1 --crete-longue 3,5` change les deux durées de l'écrêteur, en millisecondes, pour les essayer à l'oreille.
+`--release long`, `short` ou `fitted` choisit le retour après une crête isolée. `--short-peak 1 --long-peak 3.5` change les deux durées de l'écrêteur, en millisecondes, pour les essayer à l'oreille.
 
-Écrit `fichier.master.wav` et `fichier.delta.wav` à côté du fichier (master + delta = le fichier avec son gain), et affiche la crête vraie et la sonie avant et après, la sonie prise par le limiteur, la part d'échantillons modifiés, le niveau de ce qui est retiré et la réduction la plus forte. Fichiers mono ou stéréo, 16, 24 ou 32 bits, RF64 compris. Sortie en 32 bits flottant, ou en 24 bits sans dither avec `--24`. Sans réglage, la commande affiche la liste complète.
+Écrit `file.master.wav` et `file.delta.wav` à côté du fichier (master + delta = le fichier avec son gain), et affiche la crête vraie et la sonie avant et après, la sonie prise par le limiteur, la part d'échantillons modifiés, le niveau de ce qui est retiré et la réduction la plus forte. Fichiers mono ou stéréo, 16, 24 ou 32 bits, RF64 compris. Sortie en 32 bits flottant, ou en 24 bits sans dither avec `--24`. Sans réglage, la commande affiche la liste complète.
 
 ## Compiler
 

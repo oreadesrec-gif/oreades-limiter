@@ -322,11 +322,11 @@ void HistoryView::paint (juce::Graphics& g)
     g.setFont (font (11.5f, 500));
     auto legend = getLocalBounds().reduced (10, 5).removeFromBottom (15);
     g.setColour (cut);
-    g.drawText (fr ("Fréquences ciblées"), legend.removeFromLeft (118), juce::Justification::centredLeft);
+    g.drawText ("Targeted bands", legend.removeFromLeft (112), juce::Justification::centredLeft);
     g.setColour (ui::wide);
-    g.drawText ("Large bande", legend.removeFromLeft (84), juce::Justification::centredLeft);
+    g.drawText ("Wideband", legend.removeFromLeft (76), juce::Justification::centredLeft);
     g.setColour (clipped);
-    g.drawText (fr ("Écrêtage"), legend.removeFromLeft (70), juce::Justification::centredLeft);
+    g.drawText ("Clip", legend.removeFromLeft (70), juce::Justification::centredLeft);
     g.setColour (dim);
     g.drawText ("12 s", legend, juce::Justification::centredRight);
 }
@@ -334,7 +334,7 @@ void HistoryView::paint (juce::Graphics& g)
 //==============================================================================
 MeterView::MeterView (LimiterProcessor& p) : processor (p)
 {
-    setTooltip (fr ("Cliquer pour remettre les mesures à zéro"));
+    setTooltip ("Click to reset the readings");
     setMouseCursor (juce::MouseCursor::PointingHandCursor);
 }
 
@@ -385,7 +385,7 @@ void MeterView::paint (juce::Graphics& g)
         g.drawText (name, area.removeFromTop (16), juce::Justification::centredLeft);
         auto row = area.removeFromTop (big ? 38 : 26);
         const auto f = font (big ? 31.0f : 19.0f, 500);
-        const auto shownText = value <= -70.0f ? fr ("\xe2\x80\x93") : number (value);
+        const auto shownText = value <= -70.0f ? utf8 ("\xe2\x80\x93") : number (value);
         g.setColour (text);
         g.setFont (f);
         const int width = juce::roundToInt (juce::GlyphArrangement::getStringWidth (f, shownText)) + 4;
@@ -395,23 +395,23 @@ void MeterView::paint (juce::Graphics& g)
         g.drawText (unit, row.withTrimmedLeft (width + 3).withTrimmedTop (big ? 9 : 3), juce::Justification::centredLeft);
         area.removeFromTop (juce::jmin (16, getHeight() / 26));
     };
-    show (fr ("Intégré"), processor.loudness.integrated, "LUFS", true);
-    show ("Court terme", processor.loudness.shortTerm, "LUFS", false);
-    show (fr ("Momentané"), processor.loudness.momentary, "LUFS", false);
-    show (fr ("Crête vraie max"), peakMax, "dBTP", false);
+    show ("Integrated", processor.loudness.integrated, "LUFS", true);
+    show ("Short-term", processor.loudness.shortTerm, "LUFS", false);
+    show ("Momentary", processor.loudness.momentary, "LUFS", false);
+    show ("True peak max", peakMax, "dBTP", false);
 }
 
 //==============================================================================
 ListenSwitch::ListenSwitch (LimiterProcessor& p) : processor (p)
 {
     const char* names[] { "Master", "Original", "Delta" };
-    const char* tips[] { "Le résultat final",
-                         "Le signal d'entrée, sans gain ni limiteur",
-                         "Uniquement ce que le limiteur retire" };
+    const char* tips[] { "The final result",
+                         "The input signal, without the gain or the limiter",
+                         "Only what the limiter removes" };
     for (int i = 0; i < 3; ++i)
     {
         auto* b = choices.add (new Choice (names[i]));
-        b->setTooltip (fr (tips[i]));
+        b->setTooltip (utf8 (tips[i]));
         b->setClickingTogglesState (true);
         b->setRadioGroupId (1);
         b->setToggleState (i == processor.listen, juce::dontSendNotification);
@@ -454,14 +454,14 @@ ReturnSwitch::ReturnSwitch (LimiterProcessor& p)
                 for (int i = 0; i < choices.size(); ++i) choices[i]->setToggleState (i == juce::roundToInt (v), juce::dontSendNotification);
             })
 {
-    const char* names[] { "Long", "Court", "Ajusté" };
-    const char* tips[] { "Comme jusqu'à la version 0.5 : après chaque crête, le gain attend 20 ms puis remonte en 60 à 180 ms.",
-                         "Après une crête brève et isolée, le gain remonte en quelques millisecondes. Une note tenue garde son retour lent.",
-                         "Après une crête brève et isolée, la réduction s'arrête avec la crête : le gain remonte comme il est descendu. Une note tenue garde son retour lent." };
+    const char* names[] { "Long", "Short", "Fitted" };
+    const char* tips[] { "As up to version 0.5: after every peak the gain waits 20 ms, then comes back in 60 to 180 ms.",
+                         "After a short, isolated peak the gain comes back in a few milliseconds. A held note keeps its slow release.",
+                         "After a short, isolated peak the reduction ends with the peak: the gain comes back the way it went down. A held note keeps its slow release." };
     for (int i = 0; i < 3; ++i)
     {
-        auto* b = choices.add (new Choice (fr (names[i])));
-        b->setTooltip (fr (tips[i]));
+        auto* b = choices.add (new Choice (utf8 (names[i])));
+        b->setTooltip (utf8 (tips[i]));
         b->setClickingTogglesState (true);
         b->setRadioGroupId (2);
         b->onClick = [this, i, b] { if (b->getToggleState()) link.setValueAsCompleteGesture ((float) i); };
@@ -506,15 +506,15 @@ LimiterEditor::LimiterEditor (LimiterProcessor& p)
     addAndMakeVisible (meters);
     addAndMakeVisible (listen);
 
-    equal.setButtonText (fr ("Niveau égal"));
-    equal.setTooltip (fr ("Master et original à la même sonie, pour comparer sans être trompé par le volume : le plus fort des deux est baissé. Le niveau est mesuré sur les dernières secondes. Sans effet sur un export hors temps réel."));
+    equal.setButtonText ("Equal loudness");
+    equal.setTooltip ("Master and original at the same loudness, to compare without being fooled by level: the louder of the two is turned down. Loudness is read over the last few seconds. No effect on an offline render.");
     equal.setToggleState (processor.equalLevel, juce::dontSendNotification);
     equal.onClick = [this] { processor.equalLevel = equal.getToggleState(); repaint(); };
     addAndMakeVisible (equal);
     listen.onChange = [this] { repaint(); };
 
     midSide.setButtonText ("Mid/Side");
-    midSide.setTooltip (fr ("Le centre et les côtés de chaque bande perdent chacun leur part de la crête, au lieu de baisser ensemble. Une crête faite par le centre laisse les côtés intacts. Le curseur à côté épargne l'un ou l'autre. Sans effet à 0 % de sélectivité."));
+    midSide.setTooltip ("The mid and the side of each band each lose their own share of a peak, instead of going down together. A peak made by the mid leaves the side untouched. The slider next to it protects one or the other. No effect at 0% selectivity.");
     midSideLink = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (processor.state, "midside", midSide);
     midSide.onStateChange = [this] { spectrum.repaint(); };
     addAndMakeVisible (midSide);
@@ -523,18 +523,18 @@ LimiterEditor::LimiterEditor (LimiterProcessor& p)
     {
         f.slider.setSliderStyle (juce::Slider::LinearHorizontal);
         f.slider.setTextBoxStyle (juce::Slider::TextBoxRight, false, textWidth, 20);
-        f.slider.setTitle (fr (title));
-        f.slider.setTooltip (fr (tip));
+        f.slider.setTitle (utf8 (title));
+        f.slider.setTooltip (utf8 (tip));
         f.slider.setLookAndFeel (&look);
         f.link = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (processor.state, id, f.slider);
         addAndMakeVisible (f.slider);
     };
-    fine (softness, "clipsoft", "Douceur de l'écrêtage",
-          "0 % : écrêtage dur. Plus haut, l'angle devient une courbe qui commence sous le niveau d'écrêtage, avec moins d'harmoniques aiguës. La crête finit à la même hauteur.", 46);
-    fine (spared, "msbias", "Mid/Side : part épargnée",
-          "En Mid/Side, épargne le centre ou les côtés : à 100 %, les bandes n'y touchent plus et l'autre part prend la réduction. Double-clic : neutre.", 80);
-    softnessName.setText ("Douceur", juce::dontSendNotification);
-    returnName.setText ("Retour", juce::dontSendNotification);
+    fine (softness, "clipsoft", "Clip softness",
+          "0%: hard clip. Higher, the corner becomes a curve that starts under the clip level, with fewer high harmonics. The peak ends at the same height.", 46);
+    fine (spared, "msbias", "Mid/Side protect",
+          "In Mid/Side, protects the mid or the side: at 100% the bands leave it alone and the other part takes the reduction. Double-click: neutral.", 80);
+    softnessName.setText ("Softness", juce::dontSendNotification);
+    returnName.setText ("Release", juce::dontSendNotification);
     for (auto* l : { &softnessName, &returnName })
     {
         l->setFont (font (12.5f, 500));
@@ -546,23 +546,23 @@ LimiterEditor::LimiterEditor (LimiterProcessor& p)
     addAndMakeVisible (returnStyle);
 
     const char* ids[] { "gain", "clip", "ceiling", "selectivity" };
-    const char* names[] { "Gain", "Écrêtage", "Plafond", "Sélectivité" };
-    const char* hints[] { "Pousse vers le plafond", "Crêtes courtes seulement", "Crête vraie maximale", "Large bande ou ciblé" };
-    const char* tips[] { "", "Rabote le sommet des crêtes courtes avant le limiteur, de cette profondeur au plus et jamais sous le plafond. Une crête qui dure (note grave tenue, voix) est laissée au limiteur : l'écrêter hacherait ce qui se trouve dessus. À 0 dB, rien n'est écrêté.", "", "" };
+    const char* names[] { "Gain", "Clip", "Ceiling", "Selectivity" };
+    const char* hints[] { "Drive into the ceiling", "Short peaks only", "Maximum true peak", "Wideband to targeted" };
+    const char* tips[] { "", "Clips the top of short peaks before the limiter, by this depth at most and never below the ceiling. A peak that lasts (a held low note, a voice) is left to the limiter: clipping it would chop whatever sits on it. At 0 dB nothing is clipped.", "", "" };
     for (size_t i = 0; i < knobs.size(); ++i)
     {
         auto& k = knobs[i];
         k.slider.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
         k.slider.setTextBoxStyle (juce::Slider::TextBoxRight, false, 110, 34);
         k.slider.setWantsKeyboardFocus (true);
-        k.slider.setTitle (fr (names[i]));
-        k.slider.setTooltip (fr (tips[i]));
+        k.slider.setTitle (utf8 (names[i]));
+        k.slider.setTooltip (utf8 (tips[i]));
         k.slider.setLookAndFeel (&look);
         k.link = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (processor.state, ids[i], k.slider);
-        k.name.setText (fr (names[i]), juce::dontSendNotification);
+        k.name.setText (utf8 (names[i]), juce::dontSendNotification);
         k.name.setFont (font (14.0f, 600));
         k.name.setColour (juce::Label::textColourId, text);
-        k.hint.setText (fr (hints[i]), juce::dontSendNotification);
+        k.hint.setText (utf8 (hints[i]), juce::dontSendNotification);
         k.hint.setFont (font (12.0f));
         k.hint.setColour (juce::Label::textColourId, dim);
         for (auto* l : { &k.name, &k.hint })
@@ -638,7 +638,7 @@ void LimiterEditor::resized()
         }
         else if (i == 2)   // ceiling: how the limiter lets go
         {
-            returnName.setBounds (under.removeFromLeft (50));
+            returnName.setBounds (under.removeFromLeft (54));
             returnStyle.setBounds (under.withSizeKeepingCentre (juce::jmin (under.getWidth(), 186), 22).withX (under.getX()));
         }
         else if (i == 3)   // selectivity

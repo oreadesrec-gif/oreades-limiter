@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(OreadesLimiter VERSION 0.6.0 LANGUAGES C CXX)
+project(OreadesLimiter VERSION 0.6.1 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -72,7 +72,7 @@ target_link_libraries(distortion PRIVATE limiter_engine)
 # The limiter on a WAV file, without a host: master, delta and figures.
 add_executable(oreades-render tools/render.cpp)
 target_link_libraries(oreades-render PRIVATE limiter_engine)
-add_test(NAME render_test COMMAND oreades-render --essai)
+add_test(NAME render_test COMMAND oreades-render --self-test)
 
 juce_add_console_app(plugin_test PRODUCT_NAME "plugin_test")
 target_sources(plugin_test PRIVATE tests/plugin_test.cpp)

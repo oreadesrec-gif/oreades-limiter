@@ -47,10 +47,11 @@ int main (int argc, char** argv)
     auto set = [&] (const char* id, float v) { auto* q = p.state.getParameter (id); q->setValueNotifyingHost (q->convertTo0to1 (v)); };
     set ("gain", 4.0f); set ("ceiling", -1.0f); set ("selectivity", 70.0f); set ("clip", 1.5f); set ("clipsoft", 40.0f);
     set ("midside", 1.0f); set ("msbias", 60.0f); set ("return", 2.0f);
-    check (p.state.getParameter ("msbias")->getCurrentValueAsText() == juce::String::fromUTF8 ("Côtés 60 %")
-           && std::abs (p.state.getParameter ("msbias")->getValueForText ("Centre 50 %") - 0.25f) < 1.0e-4f, "the spared part reads as centre or sides");
-    check (p.state.getParameter ("ceiling")->getCurrentValueAsText() == "-1,0 dB", "values read in French");
-    check (std::abs (p.state.getParameter ("ceiling")->getValueForText ("-0,3 dB") - 0.95f) < 1.0e-4f, "a value typed with a comma is understood");
+    check (p.state.getParameter ("msbias")->getCurrentValueAsText() == "Side 60%"
+           && std::abs (p.state.getParameter ("msbias")->getValueForText ("Mid 50%") - 0.25f) < 1.0e-4f, "the protected part reads as mid or side");
+    check (p.state.getParameter ("ceiling")->getCurrentValueAsText() == "-1.0 dB", "values read with a decimal point");
+    check (std::abs (p.state.getParameter ("ceiling")->getValueForText ("-0,3 dB") - 0.95f) < 1.0e-4f
+           && std::abs (p.state.getParameter ("ceiling")->getValueForText ("-0.3 dB") - 0.95f) < 1.0e-4f, "a value typed with a point or a comma is understood");
 
     std::unique_ptr<juce::AudioProcessorEditor> base (p.createEditor());
     auto* editor = dynamic_cast<LimiterEditor*> (base.get());

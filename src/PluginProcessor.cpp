@@ -3,10 +3,9 @@
 
 namespace
 {
-juce::String withComma (float v, int decimals)
+juce::String text (float v, int decimals)   // never "-0.0"
 {
-    auto s = juce::String (std::abs (v) < 0.5f * std::pow (10.0f, (float) -decimals) ? 0.0f : v, decimals);
-    return s.replaceCharacter ('.', ',');
+    return juce::String (std::abs (v) < 0.5f * std::pow (10.0f, (float) -decimals) ? 0.0f : v, decimals);
 }
 float parse (const juce::String& s) { return s.replaceCharacter (',', '.').retainCharacters ("0123456789.-").getFloatValue(); }
 
@@ -14,31 +13,31 @@ juce::AudioProcessorValueTreeState::ParameterLayout makeParameters()
 {
     using Float = juce::AudioParameterFloat;
     const auto dB = juce::AudioParameterFloatAttributes()
-        .withStringFromValueFunction ([] (float v, int) { return withComma (v, 1) + " dB"; })
+        .withStringFromValueFunction ([] (float v, int) { return text (v, 1) + " dB"; })
         .withValueFromStringFunction (parse);
     const auto percent = juce::AudioParameterFloatAttributes()
-        .withStringFromValueFunction ([] (float v, int) { return withComma (v, 0) + " %"; })
+        .withStringFromValueFunction ([] (float v, int) { return text (v, 0) + "%"; })
         .withValueFromStringFunction (parse);
 
-    // Which part the bands spare in mid/side: under zero the centre, over zero the sides.
+    // Which part the bands spare in mid/side: under zero the mid, over zero the side.
     const auto spared = juce::AudioParameterFloatAttributes()
         .withStringFromValueFunction ([] (float v, int)
         {
-            if (std::abs (v) < 0.5f) return juce::String ("Neutre");
-            return juce::String::fromUTF8 (v > 0.0f ? "Côtés " : "Centre ") + withComma (std::abs (v), 0) + " %";
+            if (std::abs (v) < 0.5f) return juce::String ("Neutral");
+            return juce::String (v > 0.0f ? "Side " : "Mid ") + text (std::abs (v), 0) + "%";
         })
-        .withValueFromStringFunction ([] (const juce::String& s) { return s.containsIgnoreCase ("centre") ? -std::abs (parse (s)) : parse (s); });
+        .withValueFromStringFunction ([] (const juce::String& s) { return s.containsIgnoreCase ("mid") ? -std::abs (parse (s)) : parse (s); });
 
     juce::AudioProcessorValueTreeState::ParameterLayout layout;
     layout.add (std::make_unique<Float> (juce::ParameterID { "gain", 1 }, "Gain", juce::NormalisableRange<float> (0.0f, 18.0f, 0.1f), 0.0f, dB));
-    layout.add (std::make_unique<Float> (juce::ParameterID { "ceiling", 1 }, "Plafond", juce::NormalisableRange<float> (-6.0f, 0.0f, 0.1f), -1.0f, dB));
-    layout.add (std::make_unique<Float> (juce::ParameterID { "selectivity", 1 }, juce::String::fromUTF8 ("Sélectivité"), juce::NormalisableRange<float> (0.0f, 100.0f, 1.0f), 60.0f, percent));
-    layout.add (std::make_unique<Float> (juce::ParameterID { "clip", 1 }, juce::String::fromUTF8 ("Écrêtage"), juce::NormalisableRange<float> (0.0f, 6.0f, 0.1f), 0.0f, dB));
-    layout.add (std::make_unique<Float> (juce::ParameterID { "clipsoft", 1 }, juce::String::fromUTF8 ("Douceur de l'écrêtage"), juce::NormalisableRange<float> (0.0f, 100.0f, 1.0f), 0.0f, percent));
+    layout.add (std::make_unique<Float> (juce::ParameterID { "ceiling", 1 }, "Ceiling", juce::NormalisableRange<float> (-6.0f, 0.0f, 0.1f), -1.0f, dB));
+    layout.add (std::make_unique<Float> (juce::ParameterID { "selectivity", 1 }, "Selectivity", juce::NormalisableRange<float> (0.0f, 100.0f, 1.0f), 60.0f, percent));
+    layout.add (std::make_unique<Float> (juce::ParameterID { "clip", 1 }, "Clip", juce::NormalisableRange<float> (0.0f, 6.0f, 0.1f), 0.0f, dB));
+    layout.add (std::make_unique<Float> (juce::ParameterID { "clipsoft", 1 }, "Clip Softness", juce::NormalisableRange<float> (0.0f, 100.0f, 1.0f), 0.0f, percent));
     layout.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { "midside", 1 }, "Mid/Side", false));
-    layout.add (std::make_unique<Float> (juce::ParameterID { "msbias", 1 }, juce::String::fromUTF8 ("Mid/Side : part épargnée"), juce::NormalisableRange<float> (-100.0f, 100.0f, 1.0f), 0.0f, spared));
-    layout.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { "return", 1 }, "Retour",
-                                                              juce::StringArray { "Long", "Court", juce::String::fromUTF8 ("Ajusté") }, 1));
+    layout.add (std::make_unique<Float> (juce::ParameterID { "msbias", 1 }, "Mid/Side Protect", juce::NormalisableRange<float> (-100.0f, 100.0f, 1.0f), 0.0f, spared));
+    layout.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { "return", 1 }, "Release",
+                                                              juce::StringArray { "Long", "Short", "Fitted" }, 1));
     layout.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { "bypass", 1 }, "Bypass", false));
     return layout;
 }
