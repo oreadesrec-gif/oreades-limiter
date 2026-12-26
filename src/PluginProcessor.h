@@ -49,12 +49,28 @@ public:
     /** Master and original at the same loudness: the louder of the two is turned down. */
     std::atomic<bool> equalLevel { false };
 
+    // Two sets of settings to go between, both saved with the session. Message thread.
+    void switchSlot();
+    void copyToOtherSlot() { other = state.copyState(); }
+    int slot = 0;                    // 0: A, 1: B
+    bool advanced = false;           // whether the window shows the advanced settings
+
+    /** The character of the limiter: everything but what depends on the piece
+        (gain, ceiling, where it is quiet) and the bypass. */
+    static const juce::StringArray& presetNames();
+    void loadPreset (int factoryIndex);
+    static juce::File presetFolder();
+    void loadPreset (const juce::File&);
+    bool savePreset (const juce::File&) const;
+
     /** Switches the rider and tells the host the new latency. Message thread, or while nothing plays. */
     void applyRider();
     bool riding() const noexcept { return riderOn; }
 
 private:
     std::atomic<float> *gain, *ceiling, *selectivity, *clip, *clipSoftness, *midSide, *midSideBias, *returnStyle, *liftOn, *liftMost, *liftBelow, *liftStrength, *liftFloor, *liftAhead, *bypass;
+    void setParameter (const juce::String& id, float value);
+    juce::ValueTree other;
     void parameterChanged (const juce::String&, float) override { triggerAsyncUpdate(); }
     void handleAsyncUpdate() override { applyRider(); }
     std::atomic<bool> riderOn { false };

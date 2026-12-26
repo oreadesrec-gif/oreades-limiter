@@ -16,6 +16,16 @@ LimiterLook::LimiterLook()
     setColour (juce::TooltipWindow::backgroundColourId, field);
     setColour (juce::TooltipWindow::textColourId, text);
     setColour (juce::TooltipWindow::outlineColourId, line);
+    setColour (juce::PopupMenu::backgroundColourId, field);
+    setColour (juce::PopupMenu::textColourId, text);
+    setColour (juce::PopupMenu::headerTextColourId, dim);
+    setColour (juce::PopupMenu::highlightedBackgroundColourId, line.brighter (0.15f));
+    setColour (juce::PopupMenu::highlightedTextColourId, text);
+    setColour (juce::TextButton::buttonColourId, line);
+    setColour (juce::TextButton::textColourOffId, text);
+    setColour (juce::AlertWindow::backgroundColourId, field);
+    setColour (juce::AlertWindow::textColourId, text);
+    setColour (juce::AlertWindow::outlineColourId, line);
 }
 
 void LimiterLook::drawRotarySlider (juce::Graphics& g, int x, int y, int w, int h, float pos, float start, float end, juce::Slider& s)
@@ -96,4 +106,101 @@ void LimiterLook::drawToggleButton (juce::Graphics& g, juce::ToggleButton& b, bo
     g.setColour (on || over ? text : dim);
     g.setFont (font (13.0f, 500));
     g.drawText (b.getButtonText(), r.withTrimmedRight (8.0f), juce::Justification::centredRight);
+}
+
+juce::Font LimiterLook::getTextButtonFont (juce::TextButton&, int) { return font (13.5f, 600); }
+juce::Font LimiterLook::getPopupMenuFont() { return font (14.0f, 500); }
+
+void LimiterLook::drawButtonBackground (juce::Graphics& g, juce::Button& b, const juce::Colour& c, bool over, bool down)
+{
+    g.setColour ((down ? c.brighter (0.25f) : over ? c.brighter (0.12f) : c).withMultipliedAlpha (b.isEnabled() ? 1.0f : 0.45f));
+    g.fillRoundedRectangle (b.getLocalBounds().toFloat(), 6.0f);
+}
+
+void LimiterLook::drawTableHeaderBackground (juce::Graphics& g, juce::TableHeaderComponent& h)
+{
+    g.fillAll (field);
+    g.setColour (line);
+    g.fillRect (h.getLocalBounds().removeFromBottom (1));
+}
+
+void LimiterLook::drawTableHeaderColumn (juce::Graphics& g, juce::TableHeaderComponent&, const juce::String& name, int, int width, int height, bool over, bool, int flags)
+{
+    const bool up = (flags & juce::TableHeaderComponent::sortedForwards) != 0, down = (flags & juce::TableHeaderComponent::sortedBackwards) != 0;
+    g.setColour (over || up || down ? text : dim);
+    g.setFont (font (12.0f, up || down ? 600 : 500));
+    g.drawText (name, 6, 0, width - 8, height, juce::Justification::centredLeft);
+    if (up || down)
+    {
+        const float x = 12.0f + juce::GlyphArrangement::getStringWidth (font (12.0f, 600), name), y = (float) height * 0.5f;
+        juce::Path p;
+        p.addTriangle (x, y + (up ? 2.5f : -2.5f), x + 7.0f, y + (up ? 2.5f : -2.5f), x + 3.5f, y + (up ? -2.5f : 2.5f));
+        g.fillPath (p);
+    }
+}
+
+//==============================================================================
+Choices::Choices (juce::StringArray names, juce::StringArray tips)
+{
+    for (int i = 0; i < names.size(); ++i)
+    {
+        auto* b = buttons.add (new Choice (names[i]));
+        b->setTooltip (tips[i]);
+        b->setClickingTogglesState (true);
+        b->setRadioGroupId (1);
+        b->setWantsKeyboardFocus (false);
+        b->setToggleState (i == 0, juce::dontSendNotification);
+        b->onClick = [this, i, b] { if (b->getToggleState() && chosen != i) { chosen = i; if (onChange) onChange(); } };
+        addAndMakeVisible (b);
+    }
+}
+
+void Choices::setIndex (int i)
+{
+    chosen = juce::jlimit (0, buttons.size() - 1, i);
+    for (int k = 0; k < buttons.size(); ++k) buttons[k]->setToggleState (k == chosen, juce::dontSendNotification);
+}
+
+void Choices::paint (juce::Graphics& g)
+{
+    g.setColour (bg.interpolatedWith (field, 0.5f));
+    g.fillRoundedRectangle (getLocalBounds().toFloat(), 5.0f);
+    g.setColour (line);
+    g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (0.5f), 5.0f, 1.0f);
+}
+
+void Choices::resized()
+{
+    auto r = getLocalBounds().reduced (2);
+    const int w = r.getWidth() / juce::jmax (1, buttons.size());
+    for (auto* b : buttons) b->setBounds (r.removeFromLeft (w));
+}
+
+void Choices::Choice::paintButton (juce::Graphics& g, bool over, bool)
+{
+    const bool on = getToggleState();
+    const auto* all = findParentComponentOfClass<Choices>();
+    const int me = all != nullptr ? all->buttons.indexOf (this) : -1;
+    const bool coloured = all != nullptr && juce::isPositiveAndBelow (me, all->colours.size());
+    if (on)
+    {
+        g.setColour (coloured ? all->colours[me] : line.brighter (0.25f));
+        g.fillRoundedRectangle (getLocalBounds().toFloat(), 3.5f);
+    }
+    g.setColour (on && coloured ? bg : on || over ? ui::text : dim);
+    g.setFont (font (12.5f, on ? 600 : 500));
+    g.drawText (getName(), getLocalBounds(), juce::Justification::centred);
+}
+
+//==============================================================================
+void ui::drawCard (juce::Graphics& g, juce::Rectangle<int> area, const juce::String& number, const juce::String& title)
+{
+    g.setColour (field);
+    g.fillRoundedRectangle (area.toFloat(), 8.0f);
+    auto head = area.reduced (kCardPad, 0).removeFromTop (kCardHead);
+    g.setFont (font (13.0f, 600));
+    g.setColour (dim);
+    g.drawText (number, head.removeFromLeft (16), juce::Justification::centredLeft);
+    g.setColour (text);
+    g.drawText (title, head, juce::Justification::centredLeft);
 }

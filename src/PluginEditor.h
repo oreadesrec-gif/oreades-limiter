@@ -28,17 +28,19 @@ private:
     int writePos = 0;
 };
 
-/** Reduction over the last seconds. */
+/** The last seconds, all in one place: what is raised, what is taken, what comes out. */
 class HistoryView : public juce::Component
 {
 public:
-    void add (float selectiveDb, float wideDb, float clipDb);
-    void setRaised (float dB) { raisedDb = dB; }   // under zero: the ride is off
+    struct Moment { float selective = 0.0f, wide = 0.0f, clip = 0.0f, raised = 0.0f, out = -100.0f; };   // dB; `out` is the peak
+    void add (const Moment&);
+    void set (bool ridingNow, float ceilingDb) { riding = ridingNow; ceiling = ceilingDb; }
     void paint (juce::Graphics&) override;
 private:
-    static constexpr int kPoints = 360;
-    std::array<float, kPoints> selective {}, wide {}, clip {};
-    float raisedDb = -1.0f;
+    static constexpr int kPoints = 600;      // twenty seconds
+    std::array<Moment, kPoints> moments {};
+    bool riding = false;
+    float ceiling = -1.0f;
     int pos = 0;
 };
 
@@ -46,46 +48,12 @@ class MeterView : public juce::Component, public juce::SettableTooltipClient
 {
 public:
     explicit MeterView (LimiterProcessor&);
-    void refresh();
+    float refresh();                          // the peak since the last time, dB
     void paint (juce::Graphics&) override;
     void mouseUp (const juce::MouseEvent&) override;
 private:
     LimiterProcessor& processor;
     float shown[2] { -100.0f, -100.0f }, peakMax = -100.0f;
-};
-
-class ListenSwitch : public juce::Component
-{
-public:
-    explicit ListenSwitch (LimiterProcessor&);
-    void resized() override;
-    void paint (juce::Graphics&) override;
-    std::function<void()> onChange;
-private:
-    struct Choice : juce::Button
-    {
-        Choice (const juce::String& n) : juce::Button (n) {}
-        void paintButton (juce::Graphics&, bool, bool) override;
-    };
-    LimiterProcessor& processor;
-    juce::OwnedArray<Choice> choices;
-};
-
-/** How the gain comes back after a short, lone crest: a saved setting with three choices. */
-class ReturnSwitch : public juce::Component
-{
-public:
-    explicit ReturnSwitch (LimiterProcessor&);
-    void resized() override;
-    void paint (juce::Graphics&) override;
-private:
-    struct Choice : juce::Button
-    {
-        Choice (const juce::String& n) : juce::Button (n) {}
-        void paintButton (juce::Graphics&, bool, bool) override;
-    };
-    juce::OwnedArray<Choice> choices;
-    juce::ParameterAttachment link;
 };
 
 class LimiterEditor : public juce::AudioProcessorEditor, private juce::Timer
@@ -96,36 +64,57 @@ public:
     void paint (juce::Graphics&) override;
     void resized() override;
     void refresh();
+    void showAdvanced (bool);
+    void showFrequency (bool);
 
 private:
     void timerCallback() override { refresh(); }
+    void choosePreset();
+    void savePreset();
+
     struct Knob
     {
         juce::Slider slider;
         juce::Label name, hint;
         std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> link;
     };
-    struct Fine   // a small setting under a knob
+    struct Fine   // a setting of the advanced panel; its value says its name
     {
         juce::Slider slider;
         std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> link;
     };
+
+    static constexpr int kAdvanced = 142, kSimple = 562;
 
     LimiterProcessor& processor;
     LimiterLook look;
     SpectrumView spectrum;
     HistoryView history;
     MeterView meters;
-    ListenSwitch listen;
-    juce::ToggleButton equal, midSide;
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> midSideLink;
-    std::array<Knob, 4> knobs;
-    Fine softness, spared;
-    std::array<Fine, 5> lift;
+
+    // in the head
+    Choices listen, slots;
+    juce::TextButton presets { "Presets" };
+    juce::ToggleButton equal;
+
+    // under the graph
+    Choices graph;
+    juce::TextButton advancedButton;
+
+    std::array<Knob, 3> knobs;                // gain, ceiling, raise
     juce::ToggleButton liftOn;
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> liftLink;
-    juce::Label softnessName, returnName;
-    ReturnSwitch returnStyle;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> liftLink, midSideLink;
+
+    // the advanced panel: three groups, in the order of the signal
+    std::array<juce::Rectangle<int>, 3> cards;
+    std::array<Fine, 4> lift;                 // under, strength, room, ahead
+    Fine clip, softness, selectivity, spared;
+    juce::ToggleButton midSide;
+    juce::Label releaseName;
+    Choices release;
+    juce::ParameterAttachment releaseLink;
+
+    std::unique_ptr<juce::AlertWindow> naming;
     juce::TooltipWindow tooltips { this, 600 };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (LimiterEditor)

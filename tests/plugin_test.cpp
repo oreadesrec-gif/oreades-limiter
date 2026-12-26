@@ -67,10 +67,24 @@ int main (int argc, char** argv)
         if (i % 3 == 0) editor->refresh();
         if (i == 1209 && argc > 1)
         {
-            juce::File f (juce::File::getCurrentWorkingDirectory().getChildFile (argv[1]));
-            f.deleteFile();
-            juce::FileOutputStream s (f);
-            juce::PNGImageFormat().writeImageToStream (editor->createComponentSnapshot (editor->getLocalBounds(), true, 1.5f), s);
+            const auto picture = [&] (const juce::String& name)
+            {
+                juce::File f (juce::File::getCurrentWorkingDirectory().getChildFile (juce::String (argv[1]).replace (".png", name + ".png")));
+                f.deleteFile();
+                juce::FileOutputStream s (f);
+                juce::PNGImageFormat().writeImageToStream (editor->createComponentSnapshot (editor->getLocalBounds(), true, 1.5f), s);
+            };
+            picture ({});
+            editor->showAdvanced (true);
+            editor->showFrequency (true);
+            picture ("-advanced");
+            const auto size = editor->getLocalBounds();
+            editor->setSize (980, 622);   // as small as it goes
+            editor->showFrequency (false);
+            picture ("-small");
+            editor->setSize (size.getWidth(), size.getHeight());
+            editor->showFrequency (false);
+            editor->showAdvanced (false);
         }
     }
     std::printf ("      driven to %.1f dB, out at %.2f dB\n", juce::Decibels::gainToDecibels (top), juce::Decibels::gainToDecibels (out));
@@ -119,6 +133,44 @@ int main (int argc, char** argv)
            && juce::roundToInt (q.state.getRawParameterValue ("return")->load()) == 2,
            "settings are saved, the listening choice is not");
 
+    {
+        // Two sets of settings, and presets.
+        const auto value = [] (LimiterProcessor& x, const char* id) { return x.state.getRawParameterValue (id)->load(); };
+        LimiterProcessor two;
+        const auto put = [&] (const char* id, float v) { auto* x = two.state.getParameter (id); x->setValueNotifyingHost (x->convertTo0to1 (v)); };
+        put ("gain", 2.0f);
+        two.switchSlot();
+        check (std::abs (value (two, "gain") - 2.0f) < 0.01f && two.slot == 1, "B starts as a copy of A");
+        put ("gain", 5.0f);
+        two.switchSlot();
+        const bool backToA = std::abs (value (two, "gain") - 2.0f) < 0.01f && two.slot == 0;
+        two.advanced = true;
+        juce::MemoryBlock both;
+        two.getStateInformation (both);
+        LimiterProcessor again;
+        again.setStateInformation (both.getData(), (int) both.getSize());
+        const bool first = std::abs (value (again, "gain") - 2.0f) < 0.01f && again.advanced;
+        again.switchSlot();
+        check (backToA && first && std::abs (value (again, "gain") - 5.0f) < 0.01f, "A and B keep their own settings, and both are saved with the session");
+
+        put ("gain", 3.5f); put ("ceiling", -0.5f); put ("liftbelow", -33.0f);
+        bool kept = true, sound = true;
+        for (int i = 0; i < LimiterProcessor::presetNames().size(); ++i)
+        {
+            two.loadPreset (i);
+            kept &= std::abs (value (two, "gain") - 3.5f) < 0.01f && std::abs (value (two, "ceiling") + 0.5f) < 0.01f && std::abs (value (two, "liftbelow") + 33.0f) < 0.01f;
+        }
+        put ("clip", 2.5f); put ("return", 2.0f); put ("msbias", -40.0f); put ("midside", 1.0f);
+        const auto file = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("oreades-preset-test.xml");
+        sound &= two.savePreset (file);
+        two.loadPreset (0);
+        sound &= value (two, "clip") == 0.0f && value (two, "midside") < 0.5f;
+        two.loadPreset (file);
+        sound &= std::abs (value (two, "clip") - 2.5f) < 0.01f && juce::roundToInt (value (two, "return")) == 2 && std::abs (value (two, "msbias") + 40.0f) < 0.01f && value (two, "midside") > 0.5f;
+        file.deleteFile();
+        check (kept, "a preset leaves the gain, the ceiling and the level of the piece alone");
+        check (sound, "a preset of one's own is saved and comes back");
+    }
     {
         // The ride, in real time: loud, quiet, loud. The quiet is raised, the loud is not, the latency is told.
         LimiterProcessor live;

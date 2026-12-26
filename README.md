@@ -1,6 +1,6 @@
 # Oreades Limiter
 
-Limiteur de mastering VST3 qui baisse d'abord les fréquences responsables de chaque crête, au lieu de tout le signal. Version 0.11. Le plugin et l'outil de rendu sont en anglais ; les réglages ci-dessous portent leurs noms à l'écran.
+Limiteur de mastering VST3 qui baisse d'abord les fréquences responsables de chaque crête, au lieu de tout le signal. Version 0.12. Le plugin et l'outil de rendu sont en anglais ; les réglages ci-dessous portent leurs noms à l'écran.
 
 ## Installer
 
@@ -11,13 +11,19 @@ Au même endroit, `Oreades-File-Limiter-Windows` contient `Oreades File Limiter.
 
 ## Réglages
 
+La fenêtre montre trois réglages : **Gain**, **Ceiling** et **Raise quiet passages**. Les autres sont dans **Advanced**, en trois groupes dans l'ordre du signal : la remontée, l'écrêtage, le limiteur.
+
+Le graphique **Time** montre les vingt dernières secondes : ce qui est remonté, ce que chaque étage retire, et les crêtes qui sortent. **Frequency** montre le spectre et ce qui est retiré à chaque bande.
+
+**A / B** garde deux jeux de réglages, enregistrés avec la session. **Presets** propose des points de départ et enregistre les vôtres. Un préréglage fixe le caractère du limiteur ; il laisse le gain, le plafond et les niveaux propres au morceau (**under**, **room**). Les préréglages fournis viennent des mesures, pas encore d'une écoute.
+
 | | |
 |---|---|
 | **Gain** | Pousse le signal vers le plafond, de 0 à 18 dB |
 | **Clip** | Écrêtage. Rabote le sommet des crêtes courtes avant le limiteur, de 0 à 6 dB au plus par crête et jamais sous le plafond. Le limiteur prend le reste, et toutes les crêtes qui durent. À 0 dB, rien n'est écrêté |
-| **Softness** | Douceur, sous Clip. 0 % : écrêtage dur. Plus haut, l'angle devient une courbe qui commence sous le niveau d'écrêtage, d'autant plus bas que la crête dépasse. La crête finit à la même hauteur, avec moins d'harmoniques aiguës |
+| **Softness** | Douceur de l'écrêtage. 0 % : écrêtage dur. Plus haut, l'angle devient une courbe qui commence sous le niveau d'écrêtage, d'autant plus bas que la crête dépasse. La crête finit à la même hauteur, avec moins d'harmoniques aiguës |
 | **Ceiling** | Plafond. Crête vraie maximale, de -6 à 0 dBTP |
-| **Release** | Retour, sous Ceiling. **Short** (par défaut) : après une crête brève et isolée, le gain remonte en quelques millisecondes. **Fitted** : la réduction s'arrête avec la crête, le gain remonte comme il est descendu. **Steady** : le gain est tenu aussi longtemps que le son est tenu, pour ne pas respirer avec les battements d'un accord (orgue, cordes, chœur). C'est le plus stable et le moins fort |
+| **Release** | Retour du gain. **Short** (par défaut) : après une crête brève et isolée, le gain remonte en quelques millisecondes. **Fitted** : la réduction s'arrête avec la crête, le gain remonte comme il est descendu. **Steady** : le gain est tenu aussi longtemps que le son est tenu, pour ne pas respirer avec les battements d'un accord (orgue, cordes, chœur). C'est le plus stable et le moins fort |
 | **Selectivity** | Sélectivité. 0 % : limiteur large bande. 100 % : les bandes qui font la crête prennent toute la réduction possible, 6 dB au plus par bande |
 | **Mid/Side** | Le centre (mid) et les côtés (side) de chaque bande perdent chacun leur part de la crête, au lieu de baisser ensemble. Sans effet à 0 % de sélectivité |
 | **Curseur à côté de Mid/Side** | Épargne le centre ou les côtés. À « Side 100% », les bandes ne touchent plus aux côtés : le centre prend la réduction, et l'étage large bande ce que le centre ne peut pas prendre |
@@ -113,13 +119,15 @@ Répartir la réduction selon le masquage (la donner aux bandes que leurs voisin
 2. Les deux lignes orange sont le plafond. Ce qui les dépasse, en orange, est ce que le limiteur aura à traiter ; cela bouge avec **Gain** et **Ceiling**, sans rien calculer. Sous les chiffres, une phrase dit combien de crêtes dépassent, pendant combien de temps, et de combien.
 3. **Process** écrit le master à côté du fichier (`nom.master.wav`), avec un rapport en texte (`nom.master.txt`) qui contient les réglages, les chiffres et la liste complète des interventions. **Delta file** écrit aussi ce qui a été retiré.
 4. Le master se dessine par-dessus le fichier, et en dessous ce que chaque étage a retiré. La liste à droite donne chaque intervention : instant, durée, dépassement, et ce qu'ont pris l'écrêteur, les bandes (avec leur fréquence) et l'étage large bande. Un clic sur une ligne y amène la forme d'onde ; un clic sur un titre de colonne trie.
-5. **Loudness range** applique la plage de sonie cible décrite plus bas.
+5. **Limit loudness range** applique la plage de sonie cible décrite plus bas.
+
+Les réglages sont en trois groupes, dans l'ordre du signal : **Levels** (passages faibles, plage de sonie), **Loudness** (gain, ou sonie voulue), **Limiter**.
 
 Dans la forme d'onde : molette pour zoomer, glisser pour se déplacer, double-clic pour tout revoir. Dès qu'un réglage bouge, les résultats de l'ancien réglage sont retirés de l'écran. Une intervention est un passage où un étage retire au moins 0,1 dB ; en dessous, c'est la fin d'un retour.
 
 **Suggest** : le plus grand gain pour lequel aucune crête ne dépasse le plafond de plus de 3 dB, et le fichier ne le dépasse pas plus de 0,5 % du temps. Plafond de -1 dBTP, ou -2 si le master devait être plus fort que -14 LUFS.
 
-**Loudness** : au lieu du gain, la sonie intégrée voulue. Le gain qui la donne est cherché en rendant et en mesurant.
+**By loudness** : au lieu du gain, la sonie intégrée voulue. Le gain qui la donne est cherché en rendant et en mesurant.
 
 ### Remonter les passages faibles
 
@@ -137,7 +145,7 @@ Le fichier entier étant connu, le gain est déjà redescendu quand un passage f
 
 Sur des œuvres entières, avec 6 dB au plus et 50 % : *Le Roi de la montagne* de 24,8 à 19,3 LU de plage de sonie, *La Mort d'Åse* de 21,3 à 18,9, *Egmont* de 18,6 à 16,1. Le quart le plus fort des instants garde son niveau. Remonter les passages faibles remonte aussi le bruit de salle qu'ils contiennent, et peut faire baisser un peu la sonie intégrée, parce que davantage de passages y comptent.
 
-Avec **Loudness range**, les deux se suivent : d'abord les passages faibles, puis ce qui manque pour atteindre la plage voulue.
+Avec **Limit loudness range**, les deux se suivent : d'abord les passages faibles, puis ce qui manque pour atteindre la plage voulue.
 
 ### Écouter
 
@@ -147,7 +155,7 @@ Avec **Loudness range**, les deux se suivent : d'abord les passages faibles, pui
 
 ### Album
 
-Plusieurs fichiers forment un album, dans l'ordre de leurs noms. Tous reçoivent le même gain et les mêmes réglages : les écarts entre les pistes restent ceux des mixages. Avec **Loudness**, la sonie demandée est celle de l'album entier. **Loudness range** s'applique à chaque piste séparément. Un master n'est jamais écrit par-dessus un fichier de l'album.
+Plusieurs fichiers forment un album, dans l'ordre de leurs noms. Tous reçoivent le même gain et les mêmes réglages : les écarts entre les pistes restent ceux des mixages. Avec **By loudness**, la sonie demandée est celle de l'album entier. **Limit loudness range** s'applique à chaque piste séparément. Un master n'est jamais écrit par-dessus un fichier de l'album.
 
 ## Rendre un fichier
 

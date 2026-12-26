@@ -231,13 +231,100 @@ juce::AudioProcessorEditor* LimiterProcessor::createEditor() { return new Limite
 
 void LimiterProcessor::getStateInformation (juce::MemoryBlock& block)
 {
-    if (auto xml = state.copyState().createXml()) copyXmlToBinary (*xml, block);
+    if (auto xml = state.copyState().createXml())
+    {
+        xml->setAttribute ("slot", slot);
+        xml->setAttribute ("advanced", advanced);
+        if (other.isValid())
+            if (auto second = other.createXml())
+            {
+                second->setTagName ("OtherSlot");
+                xml->addChildElement (second.release());
+            }
+        copyXmlToBinary (*xml, block);
+    }
 }
 
 void LimiterProcessor::setStateInformation (const void* data, int size)
 {
-    if (auto xml = getXmlFromBinary (data, size))
-        if (xml->hasTagName (state.state.getType())) state.replaceState (juce::ValueTree::fromXml (*xml));
+    auto xml = getXmlFromBinary (data, size);
+    if (xml == nullptr || ! xml->hasTagName (state.state.getType())) return;
+    slot = juce::jlimit (0, 1, xml->getIntAttribute ("slot", 0));
+    advanced = xml->getBoolAttribute ("advanced", false);
+    other = {};
+    if (auto* second = xml->getChildByName ("OtherSlot"))
+    {
+        second->setTagName (state.state.getType());
+        other = juce::ValueTree::fromXml (*second);
+        xml->removeChildElement (second, true);
+    }
+    state.replaceState (juce::ValueTree::fromXml (*xml));
+}
+
+void LimiterProcessor::switchSlot()
+{
+    const auto now = state.copyState();
+    if (other.isValid()) state.replaceState (other.createCopy());   // the first time, B starts as A
+    other = now;
+    slot = 1 - slot;
+}
+
+//==============================================================================
+namespace
+{
+const char* const kCharacter[] { "clip", "clipsoft", "selectivity", "midside", "msbias", "return", "lift", "liftmax", "liftstrength", "liftahead" };
+struct Factory { const char* name; float values[10]; };
+const Factory kFactory[] {
+    //                                            clip  soft   sel  m/s  bias  release  lift  up to  strength  ahead
+    { "Default",                                { 0.0f,  0.0f, 60.0f, 0, 0.0f,    1, 0, 6.0f, 50.0f, 3.0f } },
+    { "Held sounds: organ, strings, choir",     { 0.0f,  0.0f, 60.0f, 0, 0.0f,    0, 0, 6.0f, 50.0f, 3.0f } },
+    { "Lone peaks: piano, percussion",          { 1.5f, 50.0f, 60.0f, 0, 0.0f,    2, 0, 6.0f, 50.0f, 3.0f } },
+    { "Raise quiet passages",                   { 0.0f,  0.0f, 60.0f, 0, 0.0f,    1, 1, 6.0f, 50.0f, 3.0f } },
+    { "Voice in the centre kept",               { 0.0f,  0.0f, 60.0f, 1, -60.0f,  1, 0, 6.0f, 50.0f, 3.0f } },
+    { "Dense and loud",                         { 3.0f, 50.0f, 70.0f, 0, 0.0f,    1, 0, 6.0f, 50.0f, 3.0f } },
+};
+}
+
+const juce::StringArray& LimiterProcessor::presetNames()
+{
+    static const juce::StringArray names = [] { juce::StringArray n; for (const auto& f : kFactory) n.add (f.name); return n; }();
+    return names;
+}
+
+void LimiterProcessor::setParameter (const juce::String& id, float value)
+{
+    if (auto* p = state.getParameter (id))
+    {
+        p->beginChangeGesture();
+        p->setValueNotifyingHost (p->convertTo0to1 (value));
+        p->endChangeGesture();
+    }
+}
+
+void LimiterProcessor::loadPreset (int index)
+{
+    if (! juce::isPositiveAndBelow (index, (int) std::size (kFactory))) return;
+    for (size_t i = 0; i < std::size (kCharacter); ++i) setParameter (kCharacter[i], kFactory[index].values[i]);
+}
+
+juce::File LimiterProcessor::presetFolder()
+{
+    return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory).getChildFile ("Oreades").getChildFile ("Limiter presets");
+}
+
+bool LimiterProcessor::savePreset (const juce::File& f) const
+{
+    juce::XmlElement xml ("OreadesLimiterPreset");
+    for (const auto* id : kCharacter) xml.setAttribute (id, (double) state.getRawParameterValue (id)->load());
+    f.getParentDirectory().createDirectory();
+    return xml.writeTo (f);
+}
+
+void LimiterProcessor::loadPreset (const juce::File& f)
+{
+    const auto xml = juce::parseXML (f);
+    if (xml == nullptr || ! xml->hasTagName ("OreadesLimiterPreset")) return;
+    for (const auto* id : kCharacter) if (xml->hasAttribute (id)) setParameter (id, (float) xml->getDoubleAttribute (id));
 }
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new LimiterProcessor(); }

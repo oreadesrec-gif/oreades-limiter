@@ -201,6 +201,8 @@ int main (int argc, char** argv)
     window.chooseTrack (1);
     check (window.audio().hasMaster(), "choosing a track brings its master to the player");
     picture ("-album.png");
+    window.setSize (1240, 780);   // as small as it goes
+    picture ("-small.png");
 
     for (int i = 0; i < 2; ++i) window.masterFile (i).withFileExtension ("txt").deleteFile();
     const auto m0 = window.masterFile (0), m1 = window.masterFile (1);

@@ -13,26 +13,6 @@ using limiter::offline::Event;
 using limiter::offline::Result;
 using limiter::offline::Settings;
 
-/** A few words to choose from. */
-class Choices : public juce::Component
-{
-public:
-    Choices (juce::StringArray names, juce::StringArray tips);
-    void setIndex (int);
-    int index() const noexcept { return chosen; }
-    void resized() override;
-    void paint (juce::Graphics&) override;
-    std::function<void()> onChange;
-private:
-    struct Choice : juce::Button
-    {
-        Choice (const juce::String& n) : juce::Button (n) {}
-        void paintButton (juce::Graphics&, bool, bool) override;
-    };
-    juce::OwnedArray<Choice> buttons;
-    int chosen = 0;
-};
-
 /** The file and the master over time, and under them what each stage took. */
 class WaveView : public juce::Component
 {
@@ -210,16 +190,23 @@ private:
     EventList list;
     std::vector<Item> items;
     TrackList trackList { items };
-    std::array<Knob, 4> knobs;
-    juce::Slider softness, spared, range, loudness;
-    juce::Label softnessName, releaseName;
-    juce::ToggleButton midSide, rangeOn, loudnessOn, liftOn, writeDelta;
+    // Three groups, in the order of the signal: the levels, the loudness, the limiter.
+    std::array<juce::Rectangle<int>, 3> cards;
+    std::array<Knob, 4> knobs;                    // gain, clip, ceiling, selectivity
+    Knob target;                                  // the loudness wanted, in the place of the gain
+    Choices gainBy { { "By gain", "By loudness" },
+                     { "The gain is set by hand.",
+                       "The integrated loudness is set, all the files taken together. The one gain that gives it is found by rendering and measuring; the levels between the tracks stay as they are." } };
+    bool byLoudness() const noexcept { return gainBy.index() == 1; }
+    juce::Slider softness, spared, range;
+    juce::Label releaseName;
+    juce::ToggleButton midSide, rangeOn, liftOn, writeDelta;
     std::array<juce::Slider, 5> lift;             // most, under, strength, room, time
     Choices release { { "Steady", "Short", "Fitted" },
                       { "Holds the gain for as long as the sound is held, so that it does not breathe with the beats of a chord (organ, strings, choir). The steadiest, and the least loud: on a dense passage it takes about 1 to 1.5 LU more.",
                         "After a short, isolated peak the gain comes back in a few milliseconds. A held note keeps its slow release.",
                         "After a short, isolated peak the reduction ends with the peak: the gain comes back the way it went down. A held note keeps its slow release." } };
-    Choices rangeFrom { { "Raise quiet", "Both", "Lower loud" },
+    Choices rangeFrom { { "From below", "Both", "From above" },
                         { "The loudness range is reduced by raising the quiet passages. The loud ones keep their level.",
                           "Half by raising the quiet passages, half by lowering the loud ones.",
                           "The loudness range is reduced by lowering the loud passages. The quiet ones keep their level." } };

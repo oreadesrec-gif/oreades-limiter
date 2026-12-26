@@ -192,52 +192,90 @@ void SpectrumView::paint (juce::Graphics& g)
 }
 
 //==============================================================================
-void HistoryView::add (float s, float w, float c)
+void HistoryView::add (const Moment& m)
 {
-    selective[(size_t) pos] = s;
-    wide[(size_t) pos] = w;
-    clip[(size_t) pos] = c;
+    moments[(size_t) pos] = m;
     pos = (pos + 1) % kPoints;
-    repaint();
+    if (isVisible()) repaint();
 }
 
 void HistoryView::paint (juce::Graphics& g)
 {
     const auto area = getLocalBounds().toFloat();
     g.setColour (field);
-    g.fillRoundedRectangle (area, 6.0f);
+    g.fillRoundedRectangle (area, 8.0f);
     const float w = area.getWidth(), h = area.getHeight();
-    const auto draw = [&] (const std::array<float, kPoints>& data, juce::Colour c)
+    const float raisedLane = riding ? h * 0.22f : 0.0f, takenLane = h * 0.30f, outTop = raisedLane + takenLane, bottom = h - 20.0f;
+    const auto at = [this] (int i) -> const Moment& { return moments[(size_t) ((pos + i) % kPoints)]; };
+    const auto xFor = [w] (int i) { return w * (float) i / (float) (kPoints - 1); };
+    const auto shape = [&] (float zero, const std::function<float (const Moment&)>& y, juce::Colour c, float fillAlpha)
     {
         juce::Path p;
-        p.startNewSubPath (0, 0);
-        for (int i = 0; i < kPoints; ++i)
-            p.lineTo (w * (float) i / (kPoints - 1), h * juce::jmin (4.0f, data[(size_t) ((pos + i) % kPoints)]) / 4.0f);
-        p.lineTo (w, 0);
-        p.closeSubPath();
-        g.setColour (c.withAlpha (0.3f));
-        g.fillPath (p);
+        for (int i = 0; i < kPoints; ++i) { if (i == 0) p.startNewSubPath (0.0f, y (at (0))); else p.lineTo (xFor (i), y (at (i))); }
+        auto body = p;
+        body.lineTo (w, zero);
+        body.lineTo (0.0f, zero);
+        body.closeSubPath();
+        g.setColour (c.withAlpha (fillAlpha));
+        g.fillPath (body);
         g.setColour (c);
-        g.strokePath (p, juce::PathStrokeType (1.2f));
+        g.strokePath (p, juce::PathStrokeType (1.3f));
     };
-    draw (selective, cut);
-    draw (wide, ui::wide);
-    draw (clip, clipped);
-    g.setFont (font (11.5f, 500));
-    auto legend = getLocalBounds().reduced (10, 5).removeFromBottom (15);
-    g.setColour (cut);
-    g.drawText ("Targeted bands", legend.removeFromLeft (112), juce::Justification::centredLeft);
-    g.setColour (ui::wide);
-    g.drawText ("Wideband", legend.removeFromLeft (76), juce::Justification::centredLeft);
-    g.setColour (clipped);
-    g.drawText ("Clip", legend.removeFromLeft (70), juce::Justification::centredLeft);
-    g.setColour (dim);
-    g.drawText ("12 s", legend.removeFromRight (40), juce::Justification::centredRight);
-    if (raisedDb >= 0.0f)
+    juce::Path rounded;
+    rounded.addRoundedRectangle (area, 8.0f);
+    g.saveState();
+    g.reduceClipRegion (rounded);
+
+    // seconds
+    g.setFont (font (11.0f));
+    for (int s = 5; s <= 15; s += 5)
     {
-        g.setColour (raised);
-        g.drawText ("Raised " + juce::String (raisedDb, 1) + " dB", legend, juce::Justification::centredLeft);
+        const float x = w * (1.0f - (float) s / 20.0f);
+        g.setColour (line.withAlpha (0.6f));
+        g.fillRect (x, 0.0f, 1.0f, bottom);
+        g.setColour (dim);
+        g.drawText (utf8 ("\xe2\x88\x92") + juce::String (s) + " s", juce::Rectangle<float> (x - 25.0f, bottom + 2.0f, 50.0f, 15.0f), juce::Justification::centred);
     }
+
+    // what comes out: peaks, from -48 dB up to 0
+    constexpr float low = -48.0f;
+    const auto outY = [&] (float dB) { return juce::jmap (juce::jlimit (low, 0.0f, dB), low, 0.0f, bottom, outTop + 14.0f); };
+    shape (bottom, [&] (const Moment& m) { return outY (m.out); }, music, 0.30f);
+    g.setColour (cut.withAlpha (0.8f));
+    g.fillRect (0.0f, outY (ceiling), w, 1.0f);
+
+    // what is taken, hanging from the top of its lane, 6 dB deep
+    g.setColour (bg.withAlpha (0.45f));
+    g.fillRect (0.0f, raisedLane, w, takenLane);
+    const auto takenY = [&] (float dB) { return raisedLane + (takenLane - 6.0f) * juce::jmin (dB, 6.0f) / 6.0f; };
+    shape (raisedLane, [&] (const Moment& m) { return takenY (m.selective); }, cut, 0.35f);
+    shape (raisedLane, [&] (const Moment& m) { return takenY (m.wide); }, wide, 0.35f);
+    shape (raisedLane, [&] (const Moment& m) { return takenY (m.clip); }, clipped, 0.35f);
+
+    // what is raised, standing on the floor of its lane, 12 dB high
+    if (riding) shape (raisedLane - 1.0f, [&] (const Moment& m) { return raisedLane - 1.0f - (raisedLane - 8.0f) * juce::jmin (m.raised, 12.0f) / 12.0f; }, raised, 0.30f);
+
+    // each lane says what it is, and how much there is of it now
+    const auto& now = at (kPoints - 1);
+    g.setFont (font (12.0f, 600));
+    const auto label = [&] (float y, const juce::String& t, juce::Colour c, float x = 12.0f)
+    {
+        const float width = juce::GlyphArrangement::getStringWidth (font (12.0f, 600), t) + 10.0f;
+        g.setColour (bg.withAlpha (0.65f));
+        g.fillRoundedRectangle (x - 5.0f, y, width, 17.0f, 4.0f);
+        g.setColour (c);
+        g.drawText (t, juce::Rectangle<float> (x, y, width, 17.0f), juce::Justification::centredLeft);
+        return x + width + 6.0f;
+    };
+    if (riding) label (6.0f, "Raised  +" + juce::String (now.raised, 1) + " dB", raised);
+    {
+        const float y = raisedLane + takenLane - 22.0f;
+        float x = label (y, "Taken by the bands", cut);
+        x = label (y, "wideband", wide, x);
+        label (y, "clip", clipped, x);
+    }
+    label (bottom - 21.0f, "Output peaks", music.brighter (0.4f));
+    g.restoreState();
 }
 
 //==============================================================================
@@ -247,15 +285,18 @@ MeterView::MeterView (LimiterProcessor& p) : processor (p)
     setMouseCursor (juce::MouseCursor::PointingHandCursor);
 }
 
-void MeterView::refresh()
+float MeterView::refresh()
 {
+    float top = -100.0f;
     for (int c = 0; c < 2; ++c)
     {
         const float now = juce::Decibels::gainToDecibels (processor.takeOutputPeak (c));
         shown[c] = juce::jmax (now, shown[c] - 0.7f);
         peakMax = juce::jmax (peakMax, now);
+        top = juce::jmax (top, now);
     }
     repaint();
+    return top;
 }
 
 void MeterView::mouseUp (const juce::MouseEvent&)
@@ -312,193 +353,61 @@ void MeterView::paint (juce::Graphics& g)
 }
 
 //==============================================================================
-ListenSwitch::ListenSwitch (LimiterProcessor& p) : processor (p)
-{
-    const char* names[] { "Master", "Original", "Delta" };
-    const char* tips[] { "The final result",
-                         "The input signal, without the gain or the limiter",
-                         "Only what the limiter removes" };
-    for (int i = 0; i < 3; ++i)
-    {
-        auto* b = choices.add (new Choice (names[i]));
-        b->setTooltip (utf8 (tips[i]));
-        b->setClickingTogglesState (true);
-        b->setRadioGroupId (1);
-        b->setToggleState (i == processor.listen, juce::dontSendNotification);
-        b->onClick = [this, i, b] { if (b->getToggleState()) { processor.listen = i; if (onChange) onChange(); } };
-        addAndMakeVisible (b);
-    }
-}
-
-void ListenSwitch::paint (juce::Graphics& g)
-{
-    g.setColour (field);
-    g.fillRoundedRectangle (getLocalBounds().toFloat(), 6.0f);
-}
-
-void ListenSwitch::resized()
-{
-    auto r = getLocalBounds().reduced (3);
-    const int w = r.getWidth() / 3;
-    for (auto* b : choices) b->setBounds (r.removeFromLeft (w));
-}
-
-void ListenSwitch::Choice::paintButton (juce::Graphics& g, bool over, bool)
-{
-    const bool on = getToggleState();
-    const auto colour = getName() == "Master" ? ui::text : getName() == "Delta" ? cut : wide;
-    if (on)
-    {
-        g.setColour (colour);
-        g.fillRoundedRectangle (getLocalBounds().toFloat(), 4.0f);
-    }
-    g.setColour (on ? bg : over ? ui::text : dim);
-    g.setFont (font (13.5f, on ? 600 : 500));
-    g.drawText (getName(), getLocalBounds(), juce::Justification::centred);
-}
-
-//==============================================================================
-ReturnSwitch::ReturnSwitch (LimiterProcessor& p)
-    : link (*p.state.getParameter ("return"), [this] (float v)
-            {
-                for (int i = 0; i < choices.size(); ++i) choices[i]->setToggleState (i == juce::roundToInt (v), juce::dontSendNotification);
-            })
-{
-    const char* names[] { "Steady", "Short", "Fitted" };
-    const char* tips[] { "Holds the gain for as long as the sound is held, so that it does not breathe with the beats of a chord (organ, strings, choir). The steadiest, and the least loud: on a dense passage it takes about 1 to 1.5 LU more.",
-                         "After a short, isolated peak the gain comes back in a few milliseconds. A held note keeps its slow release.",
-                         "After a short, isolated peak the reduction ends with the peak: the gain comes back the way it went down. A held note keeps its slow release." };
-    for (int i = 0; i < 3; ++i)
-    {
-        auto* b = choices.add (new Choice (utf8 (names[i])));
-        b->setTooltip (utf8 (tips[i]));
-        b->setClickingTogglesState (true);
-        b->setRadioGroupId (2);
-        b->onClick = [this, i, b] { if (b->getToggleState()) link.setValueAsCompleteGesture ((float) i); };
-        addAndMakeVisible (b);
-    }
-    link.sendInitialUpdate();
-}
-
-void ReturnSwitch::paint (juce::Graphics& g)
-{
-    g.setColour (field);
-    g.fillRoundedRectangle (getLocalBounds().toFloat(), 5.0f);
-}
-
-void ReturnSwitch::resized()
-{
-    auto r = getLocalBounds().reduced (2);
-    const int w = r.getWidth() / juce::jmax (1, choices.size());
-    for (auto* b : choices) b->setBounds (r.removeFromLeft (w));
-}
-
-void ReturnSwitch::Choice::paintButton (juce::Graphics& g, bool over, bool)
-{
-    const bool on = getToggleState();
-    if (on)
-    {
-        g.setColour (line.brighter (0.25f));
-        g.fillRoundedRectangle (getLocalBounds().toFloat(), 3.5f);
-    }
-    g.setColour (on || over ? ui::text : dim);
-    g.setFont (font (12.5f, on ? 600 : 500));
-    g.drawText (getName(), getLocalBounds(), juce::Justification::centred);
-}
-
-//==============================================================================
 LimiterEditor::LimiterEditor (LimiterProcessor& p)
-    : AudioProcessorEditor (p), processor (p), spectrum (p), meters (p), listen (p), returnStyle (p)
+    : AudioProcessorEditor (p), processor (p), spectrum (p), meters (p),
+      listen ({ "Master", "Original", "Delta" }, { "The final result", "The input signal, without the gain or the limiter", "Only what the limiter removes" }),
+      slots ({ "A", "B" }, { "The first set of settings", "The second set of settings, to compare. It starts as a copy of the first." }),
+      graph ({ "Time", "Frequency" }, { "The last twenty seconds: what is raised, what is taken, what comes out", "The spectrum entering the limiter, and what is taken from each band" }),
+      release ({ "Steady", "Short", "Fitted" },
+               { "Holds the gain for as long as the sound is held, so that it does not breathe with the beats of a chord (organ, strings, choir). The steadiest, and the least loud: on a dense passage it takes about 1 to 1.5 LU more.",
+                 "After a short, isolated peak the gain comes back in a few milliseconds. A held note keeps its slow release.",
+                 "After a short, isolated peak the reduction ends with the peak: the gain comes back the way it went down. A held note keeps its slow release." }),
+      releaseLink (*p.state.getParameter ("return"), [this] (float v) { release.setIndex (juce::roundToInt (v)); })
 {
     setLookAndFeel (&look);
-    addAndMakeVisible (spectrum);
-    addAndMakeVisible (history);
-    addAndMakeVisible (meters);
-    addAndMakeVisible (listen);
+    for (auto* c : std::initializer_list<juce::Component*> { &history, &meters, &listen, &slots, &graph }) addAndMakeVisible (c);
+    addChildComponent (spectrum);
+
+    listen.setChosenColours ({ text, wide, cut });
+    listen.setIndex (processor.listen);
+    listen.onChange = [this] { processor.listen = listen.index(); };
+    slots.setIndex (processor.slot);
+    slots.onChange = [this] { if (slots.index() != processor.slot) processor.switchSlot(); };
+    graph.onChange = [this] { showFrequency (graph.index() == 1); };
 
     equal.setButtonText ("Equal loudness");
     equal.setTooltip ("Master and original at the same loudness, to compare without being fooled by level: the louder of the two is turned down. Loudness is read over the last few seconds. No effect on an offline render.");
     equal.setToggleState (processor.equalLevel, juce::dontSendNotification);
-    equal.onClick = [this] { processor.equalLevel = equal.getToggleState(); repaint(); };
+    equal.onClick = [this] { processor.equalLevel = equal.getToggleState(); };
     addAndMakeVisible (equal);
-    listen.onChange = [this] { repaint(); };
 
-    midSide.setButtonText ("Mid/Side");
-    midSide.setTooltip ("The mid and the side of each band each lose their own share of a peak, instead of going down together. A peak made by the mid leaves the side untouched. The slider next to it protects one or the other. No effect at 0% selectivity.");
-    midSideLink = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (processor.state, "midside", midSide);
-    midSide.onStateChange = [this] { spectrum.repaint(); };
-    addAndMakeVisible (midSide);
+    presets.setTooltip ("Places to start from, and your own. A preset sets the character of the limiter and leaves the gain, the ceiling and the levels of the piece as they are.");
+    presets.onClick = [this] { choosePreset(); };
+    advancedButton.onClick = [this] { showAdvanced (! processor.advanced); };
+    addAndMakeVisible (presets);
+    addAndMakeVisible (advancedButton);
 
-    const auto fine = [this] (Fine& f, const char* id, const char* title, const char* tip, int textWidth)
-    {
-        f.slider.setSliderStyle (juce::Slider::LinearHorizontal);
-        f.slider.setTextBoxStyle (juce::Slider::TextBoxRight, false, textWidth, 20);
-        f.slider.setTitle (utf8 (title));
-        f.slider.setTooltip (utf8 (tip));
-        f.slider.setLookAndFeel (&look);
-        f.link = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (processor.state, id, f.slider);
-        addAndMakeVisible (f.slider);
-    };
-    fine (softness, "clipsoft", "Clip softness",
-          "0%: hard clip. Higher, the corner becomes a curve that starts under the clip level, with fewer high harmonics. The peak ends at the same height.", 46);
-    fine (spared, "msbias", "Mid/Side protect",
-          "In Mid/Side, protects the mid or the side: at 100% the bands leave it alone and the other part takes the reduction. Double-click: neutral.", 80);
-    {
-        const char* liftIds[] { "liftmax", "liftbelow", "liftstrength", "liftfloor", "liftahead" };
-        const char* liftNames[] { "Raise up to", "Raise under", "Raise strength", "Room level", "Look-ahead" };
-        const char* liftTips[] { "Up to: the most a passage is raised.",
-                                 "Under: the loudness under which a passage is quiet. Louder ones are never touched. A place to start: 3 LU under Integrated, once the music has played.",
-                                 "Strength: how much of the distance to that loudness is made up.",
-                                 "Room: the loudness under which there is only the room, or the end of a reverberation. The gain is held there instead of rising.",
-                                 "Look-ahead: how far ahead the gain knows the music, to be back down before a loud passage. It is a latency, told to the host. The longer, the slower the moves." };
-        const char* before[] { "up to ", "under ", "strength ", "room ", "ahead " };
-        const char* after[] { " dB", " LUFS", "%", " LUFS", " s" };
-        for (size_t i = 0; i < lift.size(); ++i)
-        {
-            fine (lift[i], liftIds[i], liftNames[i], liftTips[i], 100);
-            const int decimals = i == 0 || i == 4 ? 1 : 0;
-            lift[i].slider.textFromValueFunction = [b = juce::String (before[i]), a = juce::String (after[i]), decimals] (double v)
-            {
-                return b + (decimals > 0 ? juce::String (v, decimals) : juce::String (juce::roundToInt (v))) + a;
-            };
-            lift[i].slider.updateText();
-        }
-        liftOn.setButtonText ("Raise quiet passages");
-        liftOn.setTooltip ("A slow gain ahead of the limiter that raises the quiet passages and leaves the loud ones untouched. Switching it changes the latency: do it while stopped.");
-        liftLink = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (processor.state, "lift", liftOn);
-        addAndMakeVisible (liftOn);
-    }
-    softnessName.setText ("Softness", juce::dontSendNotification);
-    returnName.setText ("Release", juce::dontSendNotification);
-    for (auto* l : { &softnessName, &returnName })
-    {
-        l->setFont (font (12.5f, 500));
-        l->setColour (juce::Label::textColourId, dim);
-        l->setBorderSize ({ 0, 0, 0, 0 });
-        l->setInterceptsMouseClicks (false, false);
-        addAndMakeVisible (l);
-    }
-    addAndMakeVisible (returnStyle);
-
-    const char* ids[] { "gain", "clip", "ceiling", "selectivity" };
-    const char* names[] { "Gain", "Clip", "Ceiling", "Selectivity" };
-    const char* hints[] { "Drive into the ceiling", "Short peaks only", "Maximum true peak", "Wideband to targeted" };
-    const char* tips[] { "", "Clips the top of short peaks before the limiter, by this depth at most and never below the ceiling. A peak that lasts (a held low note, a voice) is left to the limiter: clipping it would chop whatever sits on it. At 0 dB nothing is clipped.", "", "" };
+    // --- the three that matter most of the time
+    const char* ids[] { "gain", "ceiling", "liftmax" };
+    const char* names[] { "Gain", "Ceiling", "Raise quiet passages" };
+    const char* hints[] { "Drive into the ceiling", "Maximum true peak", "At most; loud ones untouched" };
+    const char* tips[] { "Gain applied before the limiter.", "The true peak the output never passes.",
+                         "A slow gain ahead of the limiter that raises the quiet passages, by this much at most, and leaves the loud ones untouched. Which passages are quiet is set in Advanced." };
     for (size_t i = 0; i < knobs.size(); ++i)
     {
         auto& k = knobs[i];
         k.slider.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
         k.slider.setTextBoxStyle (juce::Slider::TextBoxRight, false, 110, 34);
         k.slider.setWantsKeyboardFocus (true);
-        k.slider.setTitle (utf8 (names[i]));
-        k.slider.setTooltip (utf8 (tips[i]));
+        k.slider.setTitle (names[i]);
+        k.slider.setTooltip (tips[i]);
         k.slider.setLookAndFeel (&look);
         k.link = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (processor.state, ids[i], k.slider);
-        k.name.setText (utf8 (names[i]), juce::dontSendNotification);
-        k.name.setFont (font (14.0f, 600));
+        k.name.setText (names[i], juce::dontSendNotification);
+        k.name.setFont (font (15.0f, 600));
         k.name.setColour (juce::Label::textColourId, text);
-        k.hint.setText (utf8 (hints[i]), juce::dontSendNotification);
-        k.hint.setFont (font (12.0f));
+        k.hint.setText (hints[i], juce::dontSendNotification);
+        k.hint.setFont (font (12.5f));
         k.hint.setColour (juce::Label::textColourId, dim);
         for (auto* l : { &k.name, &k.hint })
         {
@@ -509,10 +418,53 @@ LimiterEditor::LimiterEditor (LimiterProcessor& p)
         addAndMakeVisible (k.name);
         addAndMakeVisible (k.hint);
     }
+    liftOn.setTitle ("Raise quiet passages");
+    liftOn.setTooltip ("Switches the raising of quiet passages. It changes the latency: do it while stopped.");
+    liftLink = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (processor.state, "lift", liftOn);
+    addAndMakeVisible (liftOn);
+
+    // --- the rest
+    const auto fine = [this] (Fine& f, const char* id, const char* before, const char* after, int decimals, int textWidth, const char* tip)
+    {
+        f.slider.setSliderStyle (juce::Slider::LinearHorizontal);
+        f.slider.setTextBoxStyle (juce::Slider::TextBoxRight, false, textWidth, 20);
+        f.slider.setTitle (juce::String (before));
+        f.slider.setTooltip (tip);
+        f.slider.setLookAndFeel (&look);
+        f.link = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (processor.state, id, f.slider);
+        if (decimals >= 0)
+            f.slider.textFromValueFunction = [b = juce::String (before), a = juce::String (after), decimals] (double v)
+            {
+                return b + " " + (decimals > 0 ? juce::String (std::abs (v) < 0.05 ? 0.0 : v, decimals) : juce::String (juce::roundToInt (v))) + a;
+            };
+        f.slider.updateText();
+        addChildComponent (f.slider);
+    };
+    fine (lift[0], "liftbelow", "under", " LUFS", 0, 104, "The loudness under which a passage is quiet. Louder ones are never touched. A place to start: 3 LU under Integrated, once the music has played.");
+    fine (lift[1], "liftstrength", "strength", "%", 0, 104, "How much of the distance to that loudness is made up.");
+    fine (lift[2], "liftfloor", "room", " LUFS", 0, 104, "The loudness under which there is only the room, or the end of a reverberation. The gain is held there instead of rising.");
+    fine (lift[3], "liftahead", "ahead", " s", 1, 104, "How far ahead the gain knows the music, to be back down before a loud passage. It is a latency, told to the host. The longer, the slower the moves.");
+    fine (clip, "clip", "depth", " dB", 1, 96, "Clips the top of short peaks before the limiter, by this depth at most and never below the ceiling. A peak that lasts (a held low note, a voice) is left to the limiter: clipping it would chop whatever sits on it. At 0 dB nothing is clipped.");
+    fine (softness, "clipsoft", "softness", "%", 0, 96, "0%: hard clip. Higher, the corner becomes a curve that starts under the clip level, with fewer high harmonics. The peak ends at the same height.");
+    fine (selectivity, "selectivity", "selectivity", "%", 0, 104, "0%: a wideband limiter. 100%: the bands that make a peak take all the reduction they can, 6 dB at most each.");
+    fine (spared, "msbias", "", "", -1, 80, "In Mid/Side, protects the mid or the side: at 100% the bands leave it alone and the other part takes the reduction. Double-click: neutral.");
+
+    midSide.setButtonText ("Mid/Side");
+    midSide.setTooltip ("The mid and the side of each band each lose their own share of a peak, instead of going down together. A peak made by the mid leaves the side untouched. No effect at 0% selectivity.");
+    midSideLink = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (processor.state, "midside", midSide);
+    addChildComponent (midSide);
+    releaseName.setText ("Release", juce::dontSendNotification);
+    releaseName.setFont (font (12.5f, 500));
+    releaseName.setColour (juce::Label::textColourId, text);
+    releaseName.setBorderSize ({ 0, 0, 0, 0 });
+    addChildComponent (releaseName);
+    addChildComponent (release);
+    release.onChange = [this] { releaseLink.setValueAsCompleteGesture ((float) release.index()); };
+    releaseLink.sendInitialUpdate();
 
     setResizable (true, true);
-    setResizeLimits (960, 600, 1800, 1200);
-    setSize (1080, 700);
+    setSize (1080, kSimple + (processor.advanced ? kAdvanced : 0));
+    showAdvanced (processor.advanced);
     startTimerHz (30);
 }
 
@@ -520,85 +472,176 @@ LimiterEditor::~LimiterEditor()
 {
     stopTimer();
     for (auto& k : knobs) k.slider.setLookAndFeel (nullptr);
-    softness.slider.setLookAndFeel (nullptr);
-    spared.slider.setLookAndFeel (nullptr);
-    for (auto& l : lift) l.slider.setLookAndFeel (nullptr);
+    for (auto* f : { &clip, &softness, &selectivity, &spared, &lift[0], &lift[1], &lift[2], &lift[3] }) f->slider.setLookAndFeel (nullptr);
     setLookAndFeel (nullptr);
+}
+
+/** The window grows by the height of the panel, so that the graph keeps its size. */
+void LimiterEditor::showAdvanced (bool on)
+{
+    const bool change = on != processor.advanced;
+    processor.advanced = on;
+    const int extra = on ? kAdvanced : 0;
+    advancedButton.setButtonText (on ? "Hide advanced" : "Advanced");
+    for (auto* c : std::initializer_list<juce::Component*> { &lift[0].slider, &lift[1].slider, &lift[2].slider, &lift[3].slider, &clip.slider, &softness.slider,
+                                                             &selectivity.slider, &spared.slider, &midSide, &releaseName, &release }) c->setVisible (on);
+    const int height = getHeight() + (change ? (on ? kAdvanced : -kAdvanced) : 0);
+    setResizeLimits (980, 480 + extra, 1900, 1200 + extra);
+    setSize (getWidth(), height);
+    resized();
+    repaint();
+}
+
+void LimiterEditor::showFrequency (bool on)
+{
+    graph.setIndex (on ? 1 : 0);
+    spectrum.setVisible (on);
+    history.setVisible (! on);
+}
+
+void LimiterEditor::choosePreset()
+{
+    juce::PopupMenu menu, mine;
+    menu.addSectionHeader ("Places to start from");
+    const auto& names = LimiterProcessor::presetNames();
+    for (int i = 0; i < names.size(); ++i) menu.addItem (1 + i, names[i]);
+    auto files = LimiterProcessor::presetFolder().findChildFiles (juce::File::findFiles, false, "*.xml");
+    files.sort();
+    if (! files.isEmpty())
+    {
+        menu.addSectionHeader ("Yours");
+        for (int i = 0; i < files.size(); ++i) menu.addItem (1000 + i, files[i].getFileNameWithoutExtension());
+    }
+    menu.addSeparator();
+    menu.addItem (500, "Save as...");
+    menu.addItem (501, juce::String ("Copy ") + (processor.slot == 0 ? "A to B" : "B to A"));
+    menu.setLookAndFeel (&look);
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (presets), [safe = juce::Component::SafePointer<LimiterEditor> (this), files] (int chosen)
+    {
+        if (safe == nullptr || chosen == 0) return;
+        if (chosen == 500) safe->savePreset();
+        else if (chosen == 501) safe->processor.copyToOtherSlot();
+        else if (chosen >= 1000) safe->processor.loadPreset (files[chosen - 1000]);
+        else safe->processor.loadPreset (chosen - 1);
+    });
+}
+
+void LimiterEditor::savePreset()
+{
+    naming = std::make_unique<juce::AlertWindow> ("Save a preset", "The character of the limiter is saved. The gain, the ceiling and the levels of the piece are not.", juce::MessageBoxIconType::NoIcon, this);
+    naming->setLookAndFeel (&look);
+    naming->addTextEditor ("name", "My preset");
+    naming->addButton ("Save", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    naming->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+    naming->enterModalState (true, juce::ModalCallbackFunction::create ([safe = juce::Component::SafePointer<LimiterEditor> (this)] (int result)
+    {
+        if (safe == nullptr || safe->naming == nullptr) return;
+        const auto name = juce::File::createLegalFileName (safe->naming->getTextEditorContents ("name").trim());
+        safe->naming->setLookAndFeel (nullptr);
+        safe->naming->setVisible (false);
+        if (result == 1 && name.isNotEmpty()) safe->processor.savePreset (LimiterProcessor::presetFolder().getChildFile (name + ".xml"));
+    }), false);
 }
 
 void LimiterEditor::refresh()
 {
     spectrum.refresh();
-    history.add (spectrum.selectiveDb(), spectrum.wideDb(), spectrum.clipDb());
-    meters.refresh();
-    // The small settings only act with what they belong to.
-    softness.slider.setEnabled (processor.state.getRawParameterValue ("clip")->load() > 0.0f);
-    const bool raising = processor.state.getRawParameterValue ("lift")->load() > 0.5f;
+    const auto value = [this] (const char* id) { return processor.state.getRawParameterValue (id)->load(); };
+    history.set (processor.riding(), value ("ceiling"));
+    history.add ({ spectrum.selectiveDb(), spectrum.wideDb(), spectrum.clipDb(), processor.riding() ? processor.rider.gain() : 0.0f, meters.refresh() });
+    if (slots.index() != processor.slot) slots.setIndex (processor.slot);
+
+    // What has no effect just now is dimmed.
+    const bool raising = value ("lift") > 0.5f;
+    knobs[2].slider.setAlpha (raising ? 1.0f : 0.4f);
     for (auto& l : lift) l.slider.setEnabled (raising);
-    history.setRaised (processor.riding() ? processor.rider.gain() : -1.0f);
-    spared.slider.setEnabled (processor.state.getRawParameterValue ("midside")->load() > 0.5f);
+    softness.slider.setEnabled (value ("clip") > 0.0f);
+    spared.slider.setEnabled (value ("midside") > 0.5f);
 }
 
 void LimiterEditor::paint (juce::Graphics& g)
 {
     g.fillAll (bg);
-    auto head = getLocalBounds().reduced (22, 0).removeFromTop (60);
     g.setColour (text);
     g.setFont (font (18.0f, 600));
-    g.drawText ("Oreades Limiter", head, juce::Justification::centredLeft);
+    g.drawText ("Oreades Limiter", getLocalBounds().reduced (22, 0).removeFromTop (58), juce::Justification::centredLeft);
+    if (! processor.advanced) return;
+    drawCard (g, cards[0], "1", "Raise quiet passages");
+    drawCard (g, cards[1], "2", "Clip short peaks");
+    drawCard (g, cards[2], "3", "Limiter");
 }
 
 void LimiterEditor::resized()
 {
     auto r = getLocalBounds().reduced (22, 0);
-    auto head = r.removeFromTop (60);
-    equal.setBounds (head.removeFromRight (140).withSizeKeepingCentre (140, 28));
-    listen.setBounds (getLocalBounds().removeFromTop (60).withSizeKeepingCentre (270, 34));
+    auto head = r.removeFromTop (58);
+    const auto middle = [] (juce::Rectangle<int> a, int height) { return a.withSizeKeepingCentre (a.getWidth(), height); };
+    equal.setBounds (middle (head.removeFromRight (142), 28));
+    head.removeFromRight (14);
+    presets.setBounds (middle (head.removeFromRight (84), 28));
+    head.removeFromRight (8);
+    slots.setBounds (middle (head.removeFromRight (72), 28));
+    listen.setBounds (getLocalBounds().removeFromTop (58).withSizeKeepingCentre (264, 32).translated (-60, 0));
 
-    auto foot = r.removeFromBottom (150);
+    r.removeFromBottom (16);
+    if (processor.advanced)
     {
-        auto raise = r.removeFromBottom (24);
-        liftOn.setBounds (raise.removeFromLeft (172));
-        raise.removeFromLeft (8);
-        const int each = raise.getWidth() / (int) lift.size();
-        for (auto& l : lift) l.slider.setBounds (raise.removeFromLeft (each).withTrimmedRight (6));
+        auto panel = r.removeFromBottom (kAdvanced - 12);
+        r.removeFromBottom (12);
+        const int gap = 12, width = panel.getWidth() - 2 * gap;
+        cards[0] = panel.removeFromLeft (width * 42 / 100);
+        panel.removeFromLeft (gap);
+        cards[1] = panel.removeFromLeft (width * 23 / 100);
+        panel.removeFromLeft (gap);
+        cards[2] = panel;
+        const auto inside = [] (juce::Rectangle<int> c) { return c.reduced (kCardPad, 0).withTrimmedTop (kCardHead).withTrimmedBottom (8); };
+        const auto row = [] (juce::Rectangle<int>& a) { auto t = a.removeFromTop (24); a.removeFromTop (6); return t; };
+
+        auto a = inside (cards[0]);
+        for (size_t i = 0; i < 4; i += 2)
+        {
+            auto t = row (a);
+            lift[i].slider.setBounds (t.removeFromLeft (t.getWidth() / 2 - 6));
+            t.removeFromLeft (12);
+            lift[i + 1].slider.setBounds (t);
+        }
+        auto b = inside (cards[1]);
+        clip.slider.setBounds (row (b));
+        softness.slider.setBounds (row (b));
+        auto c = inside (cards[2]);
+        selectivity.slider.setBounds (row (c));
+        auto t = row (c);
+        releaseName.setBounds (t.removeFromLeft (60));
+        release.setBounds (t);
+        t = row (c);
+        midSide.setBounds (t.removeFromLeft (100));
+        t.removeFromLeft (8);
+        spared.slider.setBounds (t);
     }
-    r.removeFromBottom (10);
-    const int column = foot.getWidth() / (int) knobs.size();
-    foot.removeFromTop (14);
-    auto lower = foot.withTop (foot.getY() + 88 + 10).withHeight (22);   // under the knobs
+
+    auto controls = r.removeFromBottom (96);
+    r.removeFromBottom (14);
+    const int column = controls.getWidth() / 3;
     for (size_t i = 0; i < knobs.size(); ++i)
     {
         auto& k = knobs[i];
-        auto cell = foot.removeFromLeft (column).withHeight (88);
+        auto cell = controls.removeFromLeft (column);
         k.slider.setBounds (cell);
         auto side = cell.withTrimmedLeft (cell.getHeight() + 14);
-        k.name.setBounds (side.removeFromTop (22));
-        k.hint.setBounds (side.removeFromBottom (18));
-
-        auto under = lower.removeFromLeft (column).withTrimmedRight (10);
-        if (i == 1)        // clipper
-        {
-            softnessName.setBounds (under.removeFromLeft (58));
-            softness.slider.setBounds (under);
-        }
-        else if (i == 2)   // ceiling: how the limiter lets go
-        {
-            returnName.setBounds (under.removeFromLeft (54));
-            returnStyle.setBounds (under.withSizeKeepingCentre (juce::jmin (under.getWidth(), 186), 22).withX (under.getX()));
-        }
-        else if (i == 3)   // selectivity
-        {
-            midSide.setBounds (under.removeFromLeft (98));
-            under.removeFromLeft (6);
-            spared.slider.setBounds (under);
-        }
+        auto top = side.removeFromTop (24);
+        if (i == 2) liftOn.setBounds (top.withLeft (top.getX() + 160).withWidth (40));
+        k.name.setBounds (top);
+        k.hint.setBounds (side.removeFromBottom (20));
     }
+
+    auto under = r.removeFromBottom (28);
+    r.removeFromBottom (10);
+    graph.setBounds (under.removeFromLeft (176));
+    advancedButton.setBounds (under.removeFromRight (124));
 
     auto right = r.removeFromRight (178);
     r.removeFromRight (20);
     meters.setBounds (right);
-    history.setBounds (r.removeFromBottom (66));
-    r.removeFromBottom (10);
+    history.setBounds (r);
     spectrum.setBounds (r);
 }

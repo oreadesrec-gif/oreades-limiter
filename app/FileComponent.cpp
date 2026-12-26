@@ -25,53 +25,6 @@ juce::String duration (double seconds) { return seconds < 1.0 ? juce::String (ju
 }
 
 //==============================================================================
-Choices::Choices (juce::StringArray names, juce::StringArray tips)
-{
-    for (int i = 0; i < names.size(); ++i)
-    {
-        auto* b = buttons.add (new Choice (names[i]));
-        b->setTooltip (tips[i]);
-        b->setClickingTogglesState (true);
-        b->setRadioGroupId (1);
-        b->setToggleState (i == 0, juce::dontSendNotification);
-        b->onClick = [this, i, b] { if (b->getToggleState() && chosen != i) { chosen = i; if (onChange) onChange(); } };
-        addAndMakeVisible (b);
-    }
-}
-
-void Choices::setIndex (int i)
-{
-    chosen = juce::jlimit (0, buttons.size() - 1, i);
-    for (int k = 0; k < buttons.size(); ++k) buttons[k]->setToggleState (k == chosen, juce::dontSendNotification);
-}
-
-void Choices::paint (juce::Graphics& g)
-{
-    g.setColour (field);
-    g.fillRoundedRectangle (getLocalBounds().toFloat(), 5.0f);
-}
-
-void Choices::resized()
-{
-    auto r = getLocalBounds().reduced (2);
-    const int w = r.getWidth() / juce::jmax (1, buttons.size());
-    for (auto* b : buttons) b->setBounds (r.removeFromLeft (w));
-}
-
-void Choices::Choice::paintButton (juce::Graphics& g, bool over, bool)
-{
-    const bool on = getToggleState();
-    if (on)
-    {
-        g.setColour (line.brighter (0.25f));
-        g.fillRoundedRectangle (getLocalBounds().toFloat(), 3.5f);
-    }
-    g.setColour (on || over ? ui::text : dim);
-    g.setFont (font (12.5f, on ? 600 : 500));
-    g.drawText (getName(), getLocalBounds(), juce::Justification::centred);
-}
-
-//==============================================================================
 void WaveView::setFile (const Analysis* a)
 {
     file = a;
@@ -511,39 +464,46 @@ FileComponent::FileComponent (bool withAudio) : audioWanted (withAudio)
     };
 
     const char* names[] { "Gain", "Clip", "Ceiling", "Selectivity" };
-    const char* hints[] { "Drive into the ceiling", "Short peaks only", "Maximum true peak", "Wideband to targeted" };
+    const char* hints[] { "Drive into the ceiling", "Short peaks only", "Maximum true peak", "Wide to targeted" };
     const char* tips[] { "Gain applied before the limiter, the same for every file.",
                          "Clips the top of short peaks before the limiter, by this depth at most and never below the ceiling. A peak that lasts (a held low note, a voice) is left to the limiter: clipping it would chop whatever sits on it. At 0 dB nothing is clipped.",
                          "The true peak the master never passes. Drawn as two lines on the waveform: what stands over them is what the limiter will work on.",
                          "0%: a wideband limiter. 100%: the bands that make a peak take all the reduction they can, 6 dB at most each." };
     const double ranges[][4] { { -12.0, 18.0, 0.1, 0.0 }, { 0.0, 6.0, 0.1, 0.0 }, { -6.0, 0.0, 0.1, -1.0 }, { 0.0, 100.0, 1.0, 60.0 } };
-    for (size_t i = 0; i < knobs.size(); ++i)
+    const auto turn = [this] (Knob& k, const char* name, const char* hint, const char* tip, const double (&range_)[4], const char* unit, int decimals)
     {
-        auto& k = knobs[i];
-        const bool percent = i == 3;
         k.slider.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
         k.slider.setTextBoxStyle (juce::Slider::TextBoxRight, false, 110, 34);
-        k.slider.setRange (ranges[i][0], ranges[i][1], ranges[i][2]);
-        k.slider.setDoubleClickReturnValue (true, ranges[i][3]);
-        k.slider.textFromValueFunction = [percent] (double v) { return juce::String (std::abs (v) < 0.05 ? 0.0 : v, percent ? 0 : 1) + (percent ? "%" : " dB"); };
-        k.slider.valueFromTextFunction = [] (const juce::String& s) { return s.replaceCharacter (',', '.').retainCharacters ("0123456789.-").getDoubleValue(); };
-        k.slider.setValue (ranges[i][3], juce::dontSendNotification);
+        k.slider.setRange (range_[0], range_[1], range_[2]);
+        k.slider.setDoubleClickReturnValue (true, range_[3]);
+        k.slider.textFromValueFunction = [u = juce::String (unit), decimals] (double v) { return juce::String (std::abs (v) < 0.05 ? 0.0 : v, decimals) + u; };
+        k.slider.valueFromTextFunction = [negative = range_[1] < 0.0] (const juce::String& t)
+        {
+            const double v = t.replaceCharacter (',', '.').retainCharacters ("0123456789.-").getDoubleValue();
+            return negative ? -std::abs (v) : v;
+        };
+        k.slider.setValue (range_[3], juce::dontSendNotification);
         k.slider.updateText();
-        k.slider.setTitle (names[i]);
-        k.slider.setTooltip (tips[i]);
+        k.slider.setTitle (name);
+        k.slider.setTooltip (tip);
         k.slider.setLookAndFeel (&look);
         k.slider.onValueChange = [this] { settingsChanged(); };
-        k.name.setText (names[i], juce::dontSendNotification);
+        k.name.setText (name, juce::dontSendNotification);
         k.name.setFont (font (14.0f, 600));
         k.name.setColour (juce::Label::textColourId, text);
-        k.hint.setText (hints[i], juce::dontSendNotification);
+        k.hint.setText (hint, juce::dontSendNotification);
         k.hint.setFont (font (12.0f));
         k.hint.setColour (juce::Label::textColourId, dim);
         for (auto* l : { &k.name, &k.hint }) { l->setBorderSize ({ 0, 0, 0, 0 }); l->setInterceptsMouseClicks (false, false); }
         addAndMakeVisible (k.slider);
         addAndMakeVisible (k.name);
         addAndMakeVisible (k.hint);
-    }
+    };
+    for (size_t i = 0; i < knobs.size(); ++i) turn (knobs[i], names[i], hints[i], tips[i], ranges[i], i == 3 ? "%" : " dB", i == 3 ? 0 : 1);
+    const double wanted[4] { -30.0, -8.0, 0.5, -16.0 };
+    turn (target, "Loudness wanted", "Integrated, all files together", "The integrated loudness wanted, all the files taken together. The one gain that gives it is found by rendering and measuring; the levels between the tracks stay as they are.", wanted, " LUFS", 1);
+    gainBy.onChange = [this] { settingsChanged(); };
+    addAndMakeVisible (gainBy);
 
     const auto fine = [this] (juce::Slider& s, double low, double high, double value, int textWidth, const char* tip, std::function<juce::String (double)> shownAs)
     {
@@ -560,27 +520,20 @@ FileComponent::FileComponent (bool withAudio) : audioWanted (withAudio)
         s.onValueChange = [this] { settingsChanged(); };
         addAndMakeVisible (s);
     };
-    fine (softness, 0.0, 100.0, 0.0, 46, "0%: hard clip. Higher, the corner becomes a curve that starts under the clip level, with fewer high harmonics. The peak ends at the same height.",
-          [] (double v) { return juce::String (juce::roundToInt (v)) + "%"; });
+    fine (softness, 0.0, 100.0, 0.0, 90, "0%: hard clip. Higher, the corner becomes a curve that starts under the clip level, with fewer high harmonics. The peak ends at the same height.",
+          [] (double v) { return "softness " + juce::String (juce::roundToInt (v)) + "%"; });
     fine (spared, -100.0, 100.0, 0.0, 80, "In Mid/Side, protects the mid or the side: at 100% the bands leave it alone and the other part takes the reduction. Double-click: neutral.",
           [] (double v) { return std::abs (v) < 0.5 ? juce::String ("Neutral") : juce::String (v > 0.0 ? "Side " : "Mid ") + juce::String (juce::roundToInt (std::abs (v))) + "%"; });
-    fine (range, 6.0, 30.0, 20.0, 52, "The loudness range (EBU Tech 3342) the master must stay within. The whole file is read first, then a slow gain ride is applied before the limiter, and the result is measured.",
-          [] (double v) { return juce::String (juce::roundToInt (v)) + " LU"; });
-    fine (loudness, -30.0, -8.0, -16.0, 66, "The integrated loudness wanted, all the files taken together. The one gain that gives it is found by rendering and measuring; the levels between the tracks stay as they are.",
-          [] (double v) { return juce::String (v, 1) + " LUFS"; });
-    loudness.setRange (-30.0, -8.0, 0.5);
-    loudness.valueFromTextFunction = [] (const juce::String& t) { return -std::abs (t.replaceCharacter (',', '.').retainCharacters ("0123456789.-").getDoubleValue()); };
-    loudness.updateText();
-
-    for (auto* l : { &softnessName, &releaseName })
+    fine (range, 6.0, 30.0, 20.0, 104, "The loudness range (EBU Tech 3342) the master must stay within. The whole file is read first, then a slow gain ride is applied before the limiter, and the result is measured.",
+          [] (double v) { return "within " + juce::String (juce::roundToInt (v)) + " LU"; });
+    for (auto* l : { &releaseName })
     {
         l->setFont (font (12.5f, 500));
-        l->setColour (juce::Label::textColourId, dim);
+        l->setColour (juce::Label::textColourId, text);
         l->setBorderSize ({ 0, 0, 0, 0 });
         l->setInterceptsMouseClicks (false, false);
         addAndMakeVisible (l);
     }
-    softnessName.setText ("Softness", juce::dontSendNotification);
     releaseName.setText ("Release", juce::dontSendNotification);
     release.setIndex (1);
     release.onChange = [this] { settingsChanged(); };
@@ -590,7 +543,7 @@ FileComponent::FileComponent (bool withAudio) : audioWanted (withAudio)
 
     midSide.setButtonText ("Mid/Side");
     midSide.setTooltip ("The mid and the side of each band each lose their own share of a peak, instead of going down together. A peak made by the mid leaves the side untouched. No effect at 0% selectivity.");
-    rangeOn.setButtonText ("Loudness range");
+    rangeOn.setButtonText ("Limit loudness range");
     rangeOn.setTooltip ("Brings the loudness range of the master within the value next to it.");
     {
         const char* liftTips[] { "The most a passage is raised.",
@@ -614,11 +567,9 @@ FileComponent::FileComponent (bool withAudio) : audioWanted (withAudio)
     }
     liftOn.setButtonText ("Raise quiet passages");
     liftOn.setTooltip ("A slow gain ahead of the limiter that raises the quiet passages and leaves the loud ones untouched. The curve is drawn above the waveform as you set it.");
-    loudnessOn.setButtonText ("Loudness");
-    loudnessOn.setTooltip ("Finds the gain that gives the loudness next to it, instead of taking the Gain knob. One gain for all the files.");
     writeDelta.setButtonText ("Delta file");
     writeDelta.setTooltip ("Also writes what the limiter removed, as a file next to the master: master + delta = the file with its gain.");
-    for (auto* b : { &midSide, &rangeOn, &loudnessOn, &liftOn, &writeDelta })
+    for (auto* b : { &midSide, &rangeOn, &liftOn, &writeDelta })
     {
         b->onClick = [this] { settingsChanged(); };
         addAndMakeVisible (b);
@@ -690,7 +641,7 @@ FileComponent::FileComponent (bool withAudio) : audioWanted (withAudio)
     fileLabel.setText ("No file", juce::dontSendNotification);
     settingsChanged();
     showTransport();
-    setSize (1280, 896);
+    setSize (1320, 900);
     startTimerHz (30);
 }
 
@@ -702,7 +653,8 @@ FileComponent::~FileComponent()
     player.setSources ({}, false);
     stopJob();
     for (auto& k : knobs) k.slider.setLookAndFeel (nullptr);
-    for (auto* s : { &softness, &spared, &range, &loudness }) s->setLookAndFeel (nullptr);
+    target.slider.setLookAndFeel (nullptr);
+    for (auto* s : { &softness, &spared, &range }) s->setLookAndFeel (nullptr);
     for (auto& l : lift) l.setLookAndFeel (nullptr);
     setLookAndFeel (nullptr);
 }
@@ -728,7 +680,7 @@ Settings FileComponent::settings() const
     s.midSide = midSide.getToggleState();
     s.protect = spared.getValue();
     s.range = rangeOn.getToggleState() ? range.getValue() : 0.0;
-    s.loudness = loudnessOn.getToggleState() ? loudness.getValue() : 0.0;
+    s.loudness = byLoudness() ? target.slider.getValue() : 0.0;
     s.lift = liftOn.getToggleState() ? lift[0].getValue() : 0.0;
     s.liftBelow = lift[1].getValue();
     s.liftStrength = lift[2].getValue();
@@ -747,8 +699,8 @@ std::vector<const Analysis*> FileComponent::analyses() const
 
 void FileComponent::setLoudness (double lufs)
 {
-    loudnessOn.setToggleState (lufs < 0.0, juce::dontSendNotification);
-    if (lufs < 0.0) loudness.setValue (lufs, juce::dontSendNotification);
+    gainBy.setIndex (lufs < 0.0 ? 1 : 0);
+    if (lufs < 0.0) target.slider.setValue (lufs, juce::dontSendNotification);
     settingsChanged();
 }
 
@@ -781,7 +733,7 @@ void FileComponent::takeSuggestion()
 {
     if (items.empty() || busy()) return;
     const auto s = offline::suggest (analyses());
-    loudnessOn.setToggleState (false, juce::dontSendNotification);
+    gainBy.setIndex (0);
     knobs[0].slider.setValue (s.gain, juce::dontSendNotification);
     knobs[2].slider.setValue (s.ceiling, juce::dontSendNotification);
     settingsChanged();
@@ -804,12 +756,10 @@ void FileComponent::settingsChanged()
     range.setEnabled (rangeOn.getToggleState());
     rangeFrom.setEnabled (rangeOn.getToggleState());
     rangeFrom.setAlpha (rangeOn.getToggleState() ? 1.0f : 0.4f);
-    loudness.setEnabled (loudnessOn.getToggleState());
     for (auto& l : lift) l.setEnabled (liftOn.getToggleState());
     planRide();
-    knobs[0].slider.setEnabled (! loudnessOn.getToggleState());
-    knobs[0].slider.setAlpha (loudnessOn.getToggleState() ? 0.45f : 1.0f);
-    knobs[0].hint.setText (loudnessOn.getToggleState() ? "Found from the loudness" : "Drive into the ceiling", juce::dontSendNotification);
+    for (auto* c : std::initializer_list<juce::Component*> { &knobs[0].slider, &knobs[0].name, &knobs[0].hint }) c->setVisible (! byLoudness());
+    for (auto* c : std::initializer_list<juce::Component*> { &target.slider, &target.name, &target.hint }) c->setVisible (byLoudness());
     wave.setLevels (s.gain, s.ceiling);
     bool had = false;
     if (job == nullptr)
@@ -848,7 +798,7 @@ void FileComponent::showFigures()
         if (r->ride.lift > 0.05) text << " Quiet passages raised by " << juce::String (r->ride.lift, 1) << " dB at most, over " << juce::String (offline::length (r->ride.lifted)) << ".";
         if (r->ride.up > 0.05 || r->ride.down < -0.05) text << " Loudness range: up " << juce::String (r->ride.up, 1) << " dB, down " << juce::String (-r->ride.down, 1) << " dB at most.";
     }
-    else if (a != nullptr && ! loudnessOn.getToggleState())
+    else if (a != nullptr && ! byLoudness())
     {
         const auto s = settings();
         const auto e = offline::estimate (*a, s.gain, s.ceiling, &planned);
@@ -1130,7 +1080,7 @@ void FileComponent::process()
     for (auto& it : items) it.result = nullptr;
     album = -100.0;
     showTrack (true);       // lets go of the masters: they are about to be written again
-    status.setText (loudnessOn.getToggleState() ? "Looking for the gain, by rendering and measuring..." : "Processing...", juce::dontSendNotification);
+    status.setText (byLoudness() ? "Looking for the gain, by rendering and measuring..." : "Processing...", juce::dontSendNotification);
 
     job = std::make_unique<Job>();
     job->rendering = true;
@@ -1228,6 +1178,9 @@ void FileComponent::paint (juce::Graphics& g)
     g.setColour (text);
     g.setFont (font (18.0f, 600));
     g.drawText ("Oreades File Limiter", head, juce::Justification::centredLeft);
+    drawCard (g, cards[0], "1", "Levels");
+    drawCard (g, cards[1], "2", "Loudness");
+    drawCard (g, cards[2], "3", "Limiter");
 }
 
 void FileComponent::resized()
@@ -1240,71 +1193,81 @@ void FileComponent::resized()
     head.removeFromLeft (210);
     fileLabel.setBounds (head.withTrimmedRight (16));
 
-    auto foot = r.removeFromBottom (176);
-    r.removeFromBottom (6);
-    auto action = foot.removeFromRight (318);
-    foot.removeFromRight (14);
-    const int column = foot.getWidth() / (int) knobs.size();
-    foot.removeFromTop (14);
-    auto lower = foot.withTop (foot.getY() + 88 + 10).withHeight (22);
-    for (size_t i = 0; i < knobs.size(); ++i)
+    // --- the last line: what is going on, and the way out
+    r.removeFromBottom (12);
+    auto action = r.removeFromBottom (36);
+    processButton.setBounds (action.removeFromRight (150));
+    action.removeFromRight (14);
+    writeDelta.setBounds (action.removeFromRight (112).withSizeKeepingCentre (112, 24));
+    action.removeFromRight (16);
+    progress.setBounds (action.removeFromRight (180).withSizeKeepingCentre (180, 8));
+    action.removeFromRight (12);
+    status.setBounds (action);
+    r.removeFromBottom (10);
+
+    // --- the settings, in the order of the signal
+    auto foot = r.removeFromBottom (194);
+    r.removeFromBottom (12);
+    const int gap = 12, width = foot.getWidth() - 2 * gap;
+    cards[0] = foot.removeFromLeft (width * 34 / 100);
+    foot.removeFromLeft (gap);
+    cards[1] = foot.removeFromLeft (width * 19 / 100);
+    foot.removeFromLeft (gap);
+    cards[2] = foot;
+    const auto inside = [] (juce::Rectangle<int> c) { return c.reduced (kCardPad, 0).withTrimmedTop (kCardHead).withTrimmedBottom (10); };
+    const auto place = [] (Knob& k, juce::Rectangle<int> cell)
     {
-        auto& k = knobs[i];
-        auto cell = foot.removeFromLeft (column).withHeight (88);
         k.slider.setBounds (cell);
         auto side = cell.withTrimmedLeft (cell.getHeight() + 14);
-        k.name.setBounds (side.removeFromTop (22));
+        k.name.setBounds (side.removeFromTop (20));
         k.hint.setBounds (side.removeFromBottom (18));
-        auto under = lower.removeFromLeft (column).withTrimmedRight (10);
-        if (i == 1)
+    };
+    {
+        auto a = inside (cards[0]);
+        const auto row = [&a] { auto t = a.removeFromTop (24); a.removeFromTop (6); return t; };
+        const auto halves = [] (juce::Rectangle<int> t, juce::Component& first, juce::Component& second)
         {
-            softnessName.setBounds (under.removeFromLeft (58));
-            softness.setBounds (under);
-        }
-        else if (i == 2)
+            first.setBounds (t.removeFromLeft (t.getWidth() / 2 - 4));
+            t.removeFromLeft (8);
+            second.setBounds (t);
+        };
+        const auto leftSwitch = [] (juce::Rectangle<int> t, juce::Component& b, juce::Component& next)
         {
-            releaseName.setBounds (under.removeFromLeft (54));
-            release.setBounds (under.withWidth (juce::jmin (under.getWidth(), 176)));
-        }
-        else if (i == 3)
-        {
-            midSide.setBounds (under.removeFromLeft (98));
-            under.removeFromLeft (6);
-            spared.setBounds (under);
-        }
+            b.setBounds (t.removeFromLeft (176));
+            t.removeFromLeft (6);
+            next.setBounds (t);
+        };
+        leftSwitch (row(), liftOn, lift[0]);
+        halves (row(), lift[1], lift[2]);
+        halves (row(), lift[3], lift[4]);
+        leftSwitch (row(), rangeOn, range);
+        rangeFrom.setBounds (a.removeFromTop (24));
     }
-
-    action.removeFromTop (14);
-    auto level = action.removeFromTop (24);
-    loudnessOn.setBounds (level.removeFromLeft (140));
-    level.removeFromLeft (8);
-    loudness.setBounds (level);
-    action.removeFromTop (6);
-    auto first = action.removeFromTop (24);
-    rangeOn.setBounds (first.removeFromLeft (140));
-    first.removeFromLeft (8);
-    range.setBounds (first);
-    action.removeFromTop (6);
-    rangeFrom.setBounds (action.removeFromTop (24));
-    action.removeFromTop (12);
-    auto second = action.removeFromTop (34);
-    processButton.setBounds (second.removeFromRight (112));
-    second.removeFromRight (8);
-    suggestButton.setBounds (second.removeFromRight (84));
-    writeDelta.setBounds (second.removeFromLeft (110).withSizeKeepingCentre (110, 24));
-    action.removeFromTop (6);
-    progress.setBounds (action.removeFromTop (8));
-
-    auto raise = r.removeFromBottom (24);
-    liftOn.setBounds (raise.removeFromLeft (172));
-    raise.removeFromLeft (10);
-    const int each = raise.getWidth() / (int) lift.size();
-    for (auto& l : lift) l.setBounds (raise.removeFromLeft (each).withTrimmedRight (6));
-    r.removeFromBottom (6);
-
-    auto bar = r.removeFromBottom (24);
-    status.setBounds (bar);
-    r.removeFromBottom (4);
+    {
+        auto a = inside (cards[1]);
+        gainBy.setBounds (a.removeFromTop (26));
+        a.removeFromTop (12);
+        place (knobs[0], a.removeFromTop (72));
+        place (target, knobs[0].slider.getBounds());
+        suggestButton.setBounds (a.removeFromBottom (28));
+    }
+    {
+        auto a = inside (cards[2]);
+        const int column = a.getWidth() / 3;
+        auto turned = a.removeFromTop (80);
+        Knob* order[] { &knobs[1], &knobs[2], &knobs[3] };   // clip, ceiling, selectivity
+        for (auto* k : order) place (*k, turned.removeFromLeft (column));
+        a.removeFromTop (12);
+        auto row = a.removeFromTop (24);
+        softness.setBounds (row.removeFromLeft (column).withTrimmedRight (16));
+        releaseName.setBounds (row.removeFromLeft (110));
+        release.setBounds (row);
+        a.removeFromTop (6);
+        row = a.removeFromTop (24).withTrimmedLeft (column);
+        midSide.setBounds (row.removeFromLeft (104));
+        row.removeFromLeft (6);
+        spared.setBounds (row);
+    }
 
     auto panel = r.removeFromRight (404);
     r.removeFromRight (16);
