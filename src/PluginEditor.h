@@ -33,10 +33,12 @@ class HistoryView : public juce::Component
 {
 public:
     void add (float selectiveDb, float wideDb, float clipDb);
+    void setRaised (float dB) { raisedDb = dB; }   // under zero: the ride is off
     void paint (juce::Graphics&) override;
 private:
     static constexpr int kPoints = 360;
     std::array<float, kPoints> selective {}, wide {}, clip {};
+    float raisedDb = -1.0f;
     int pos = 0;
 };
 
@@ -119,6 +121,9 @@ private:
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> midSideLink;
     std::array<Knob, 4> knobs;
     Fine softness, spared;
+    std::array<Fine, 5> lift;
+    juce::ToggleButton liftOn;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> liftLink;
     juce::Label softnessName, returnName;
     ReturnSwitch returnStyle;
     juce::TooltipWindow tooltips { this, 600 };

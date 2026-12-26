@@ -38,6 +38,18 @@ juce::AudioProcessorValueTreeState::ParameterLayout makeParameters()
     layout.add (std::make_unique<Float> (juce::ParameterID { "msbias", 1 }, "Mid/Side Protect", juce::NormalisableRange<float> (-100.0f, 100.0f, 1.0f), 0.0f, spared));
     layout.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { "return", 1 }, "Release",
                                                               juce::StringArray { "Steady", "Short", "Fitted" }, 1));
+    const auto lufs = juce::AudioParameterFloatAttributes()
+        .withStringFromValueFunction ([] (float v, int) { return text (v, 0) + " LUFS"; })
+        .withValueFromStringFunction (parse);
+    const auto seconds = juce::AudioParameterFloatAttributes()
+        .withStringFromValueFunction ([] (float v, int) { return text (v, 1) + " s"; })
+        .withValueFromStringFunction (parse);
+    layout.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { "lift", 1 }, "Raise Quiet", false, juce::AudioParameterBoolAttributes().withAutomatable (false)));
+    layout.add (std::make_unique<Float> (juce::ParameterID { "liftmax", 1 }, "Raise Up To", juce::NormalisableRange<float> (0.0f, 12.0f, 0.5f), 6.0f, dB));
+    layout.add (std::make_unique<Float> (juce::ParameterID { "liftbelow", 1 }, "Raise Under", juce::NormalisableRange<float> (-50.0f, -10.0f, 1.0f), -28.0f, lufs));
+    layout.add (std::make_unique<Float> (juce::ParameterID { "liftstrength", 1 }, "Raise Strength", juce::NormalisableRange<float> (0.0f, 100.0f, 5.0f), 50.0f, percent));
+    layout.add (std::make_unique<Float> (juce::ParameterID { "liftfloor", 1 }, "Room Level", juce::NormalisableRange<float> (-80.0f, -30.0f, 1.0f), -55.0f, lufs));
+    layout.add (std::make_unique<Float> (juce::ParameterID { "liftahead", 1 }, "Look-ahead", juce::NormalisableRange<float> (1.0f, 5.0f, 0.5f), 3.0f, seconds.withAutomatable (false)));
     layout.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { "bypass", 1 }, "Bypass", false));
     return layout;
 }
@@ -51,8 +63,11 @@ LimiterProcessor::LimiterProcessor()
       selectivity (state.getRawParameterValue ("selectivity")), clip (state.getRawParameterValue ("clip")),
       clipSoftness (state.getRawParameterValue ("clipsoft")), midSide (state.getRawParameterValue ("midside")),
       midSideBias (state.getRawParameterValue ("msbias")), returnStyle (state.getRawParameterValue ("return")),
+      liftOn (state.getRawParameterValue ("lift")), liftMost (state.getRawParameterValue ("liftmax")), liftBelow (state.getRawParameterValue ("liftbelow")),
+      liftStrength (state.getRawParameterValue ("liftstrength")), liftFloor (state.getRawParameterValue ("liftfloor")), liftAhead (state.getRawParameterValue ("liftahead")),
       bypass (state.getRawParameterValue ("bypass"))
 {
+    for (const auto* id : { "lift", "liftahead" }) state.addParameterListener (id, this);
 }
 
 bool LimiterProcessor::isBusesLayoutSupported (const BusesLayout& l) const
@@ -74,7 +89,36 @@ void LimiterProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     for (auto& t : meterTail) t.assign ((size_t) (size + limiter::TruePeak::kTaps), 0.0f);
     lastMeterBlock = 0;
     work.setSize (2, size);
-    setLatencySamples (engine.latency());
+    raw.setSize (2, size);
+    for (auto& r : rawDelay) r.prepare (engine.latency() + 8);
+    rawPos = 0;
+    riderAhead = 0.0f;      // the rate may have changed: ready it again
+    applyRider();
+}
+
+LimiterProcessor::~LimiterProcessor()
+{
+    cancelPendingUpdate();
+    for (const auto* id : { "lift", "liftahead" }) state.removeParameterListener (id, this);
+}
+
+void LimiterProcessor::applyRider()
+{
+    if (getSampleRate() <= 0.0 || engine.latency() <= 0) return;   // not playing yet
+    const bool on = liftOn->load() > 0.5f;
+    const float ahead = liftAhead->load();
+    {
+        const juce::ScopedLock hold (getCallbackLock());
+        if (on && (! riderOn || std::abs (ahead - riderAhead) > 0.01f))
+        {
+            rider.prepare (getSampleRate(), ahead);
+            for (auto& r : rawDelay) r.clear();
+            engine.reset();
+            riderAhead = ahead;
+        }
+        riderOn = on;
+    }
+    setLatencySamples (engine.latency() + (on ? rider.latency() : 0));
 }
 
 void LimiterProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
@@ -103,7 +147,24 @@ void LimiterProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     {
         const int n = juce::jmin (work.getNumSamples(), buffer.getNumSamples() - start);
         for (int c = 0; c < 2; ++c) work.copyFrom (c, 0, buffer, juce::jmin (c, channels - 1), start, n);
-        const auto result = engine.process (work.getWritePointer (0), work.getWritePointer (1), n);
+        const bool ridden = riderOn;
+        if (ridden)
+            rider.process (work.getWritePointer (0), work.getWritePointer (1), raw.getWritePointer (0), raw.getWritePointer (1), n,
+                           { liftMost->load(), liftBelow->load(), liftStrength->load() * 0.01f, liftFloor->load() });
+        auto result = engine.process (work.getWritePointer (0), work.getWritePointer (1), n);
+        if (ridden)   // the original is the input, not the input once raised
+        {
+            for (int i = 0; i < n; ++i)
+            {
+                if (++rawPos >= rawDelay[0].size) rawPos = 0;
+                for (int c = 0; c < 2; ++c)
+                {
+                    rawDelay[c].write (rawPos, raw.getSample (c, i));
+                    raw.setSample (c, i, *rawDelay[c].at (rawPos, engine.latency()));
+                }
+            }
+            for (int c = 0; c < 2; ++c) result.original[c] = raw.getReadPointer (c);
+        }
 
         // Equal loudness: the gain, less what the limiter took, is how much louder
         // the master is. The louder of the two is turned down, never the other up.

@@ -232,7 +232,12 @@ void HistoryView::paint (juce::Graphics& g)
     g.setColour (clipped);
     g.drawText ("Clip", legend.removeFromLeft (70), juce::Justification::centredLeft);
     g.setColour (dim);
-    g.drawText ("12 s", legend, juce::Justification::centredRight);
+    g.drawText ("12 s", legend.removeFromRight (40), juce::Justification::centredRight);
+    if (raisedDb >= 0.0f)
+    {
+        g.setColour (raised);
+        g.drawText ("Raised " + juce::String (raisedDb, 1) + " dB", legend, juce::Justification::centredLeft);
+    }
 }
 
 //==============================================================================
@@ -438,6 +443,31 @@ LimiterEditor::LimiterEditor (LimiterProcessor& p)
           "0%: hard clip. Higher, the corner becomes a curve that starts under the clip level, with fewer high harmonics. The peak ends at the same height.", 46);
     fine (spared, "msbias", "Mid/Side protect",
           "In Mid/Side, protects the mid or the side: at 100% the bands leave it alone and the other part takes the reduction. Double-click: neutral.", 80);
+    {
+        const char* liftIds[] { "liftmax", "liftbelow", "liftstrength", "liftfloor", "liftahead" };
+        const char* liftNames[] { "Raise up to", "Raise under", "Raise strength", "Room level", "Look-ahead" };
+        const char* liftTips[] { "Up to: the most a passage is raised.",
+                                 "Under: the loudness under which a passage is quiet. Louder ones are never touched. A place to start: 3 LU under Integrated, once the music has played.",
+                                 "Strength: how much of the distance to that loudness is made up.",
+                                 "Room: the loudness under which there is only the room, or the end of a reverberation. The gain is held there instead of rising.",
+                                 "Look-ahead: how far ahead the gain knows the music, to be back down before a loud passage. It is a latency, told to the host. The longer, the slower the moves." };
+        const char* before[] { "up to ", "under ", "strength ", "room ", "ahead " };
+        const char* after[] { " dB", " LUFS", "%", " LUFS", " s" };
+        for (size_t i = 0; i < lift.size(); ++i)
+        {
+            fine (lift[i], liftIds[i], liftNames[i], liftTips[i], 100);
+            const int decimals = i == 0 || i == 4 ? 1 : 0;
+            lift[i].slider.textFromValueFunction = [b = juce::String (before[i]), a = juce::String (after[i]), decimals] (double v)
+            {
+                return b + (decimals > 0 ? juce::String (v, decimals) : juce::String (juce::roundToInt (v))) + a;
+            };
+            lift[i].slider.updateText();
+        }
+        liftOn.setButtonText ("Raise quiet passages");
+        liftOn.setTooltip ("A slow gain ahead of the limiter that raises the quiet passages and leaves the loud ones untouched. Switching it changes the latency: do it while stopped.");
+        liftLink = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (processor.state, "lift", liftOn);
+        addAndMakeVisible (liftOn);
+    }
     softnessName.setText ("Softness", juce::dontSendNotification);
     returnName.setText ("Release", juce::dontSendNotification);
     for (auto* l : { &softnessName, &returnName })
@@ -481,8 +511,8 @@ LimiterEditor::LimiterEditor (LimiterProcessor& p)
     }
 
     setResizable (true, true);
-    setResizeLimits (960, 566, 1800, 1200);
-    setSize (1080, 666);
+    setResizeLimits (960, 600, 1800, 1200);
+    setSize (1080, 700);
     startTimerHz (30);
 }
 
@@ -492,6 +522,7 @@ LimiterEditor::~LimiterEditor()
     for (auto& k : knobs) k.slider.setLookAndFeel (nullptr);
     softness.slider.setLookAndFeel (nullptr);
     spared.slider.setLookAndFeel (nullptr);
+    for (auto& l : lift) l.slider.setLookAndFeel (nullptr);
     setLookAndFeel (nullptr);
 }
 
@@ -502,6 +533,9 @@ void LimiterEditor::refresh()
     meters.refresh();
     // The small settings only act with what they belong to.
     softness.slider.setEnabled (processor.state.getRawParameterValue ("clip")->load() > 0.0f);
+    const bool raising = processor.state.getRawParameterValue ("lift")->load() > 0.5f;
+    for (auto& l : lift) l.slider.setEnabled (raising);
+    history.setRaised (processor.riding() ? processor.rider.gain() : -1.0f);
     spared.slider.setEnabled (processor.state.getRawParameterValue ("midside")->load() > 0.5f);
 }
 
@@ -522,7 +556,14 @@ void LimiterEditor::resized()
     listen.setBounds (getLocalBounds().removeFromTop (60).withSizeKeepingCentre (270, 34));
 
     auto foot = r.removeFromBottom (150);
-    r.removeFromBottom (4);
+    {
+        auto raise = r.removeFromBottom (24);
+        liftOn.setBounds (raise.removeFromLeft (172));
+        raise.removeFromLeft (8);
+        const int each = raise.getWidth() / (int) lift.size();
+        for (auto& l : lift) l.slider.setBounds (raise.removeFromLeft (each).withTrimmedRight (6));
+    }
+    r.removeFromBottom (10);
     const int column = foot.getWidth() / (int) knobs.size();
     foot.removeFromTop (14);
     auto lower = foot.withTop (foot.getY() + 88 + 10).withHeight (22);   // under the knobs

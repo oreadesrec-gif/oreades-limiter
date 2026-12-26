@@ -46,7 +46,8 @@ int main (int argc, char** argv)
 
     auto set = [&] (const char* id, float v) { auto* q = p.state.getParameter (id); q->setValueNotifyingHost (q->convertTo0to1 (v)); };
     set ("gain", 4.0f); set ("ceiling", -1.0f); set ("selectivity", 70.0f); set ("clip", 1.5f); set ("clipsoft", 40.0f);
-    set ("midside", 1.0f); set ("msbias", 60.0f); set ("return", 2.0f);
+    set ("midside", 1.0f); set ("msbias", 60.0f); set ("return", 2.0f); set ("lift", 1.0f); set ("liftbelow", -20.0f);
+    p.prepareToPlay (rate, 512);
     check (p.state.getParameter ("msbias")->getCurrentValueAsText() == "Side 60%"
            && std::abs (p.state.getParameter ("msbias")->getValueForText ("Mid 50%") - 0.25f) < 1.0e-4f, "the protected part reads as mid or side");
     check (p.state.getParameter ("ceiling")->getCurrentValueAsText() == "-1.0 dB", "values read with a decimal point");
@@ -117,6 +118,52 @@ int main (int argc, char** argv)
            && std::abs (q.state.getRawParameterValue ("clipsoft")->load() - 40.0f) < 0.01f && std::abs (q.state.getRawParameterValue ("msbias")->load() - 60.0f) < 0.01f
            && juce::roundToInt (q.state.getRawParameterValue ("return")->load()) == 2,
            "settings are saved, the listening choice is not");
+
+    {
+        // The ride, in real time: loud, quiet, loud. The quiet is raised, the loud is not, the latency is told.
+        LimiterProcessor live;
+        live.setRateAndBufferSizeDetails (rate, 512);
+        const auto put = [&] (const char* id, float v) { auto* x = live.state.getParameter (id); x->setValueNotifyingHost (x->convertTo0to1 (v)); };
+        put ("lift", 1.0f); put ("liftstrength", 100.0f); put ("liftbelow", -26.0f);
+        live.prepareToPlay (rate, 512);
+        const int latency = live.getLatencySamples();
+        check (latency == live.engine.latency() + live.rider.latency() && latency > 2.0 * rate && latency < 3.2 * rate, "raising the quiet passages adds its look-ahead to the latency told to the host");
+        const int part = (int) rate * 12, total = part * 3;
+        std::vector<float> in, out, dry;
+        juce::Random random (4);
+        float smooth = 0;
+        for (int pass = 0; pass < 2; ++pass)   // the master, then the original
+        {
+            live.listen = pass == 0 ? LimiterProcessor::master : LimiterProcessor::original;
+            live.prepareToPlay (rate, 512);
+            if (pass == 0) for (int i = 0; i < total + latency + 512; ++i)
+            {
+                smooth += 0.2f * (random.nextFloat() - 0.5f - smooth);
+                in.push_back (i < total ? smooth * (i / part == 1 ? 0.12f : 1.2f) : 0.0f);
+            }
+            auto& heard = pass == 0 ? out : dry;
+            for (int i = 0; i + 512 <= (int) in.size(); i += 512)
+            {
+                for (int c = 0; c < 2; ++c) b.copyFrom (c, 0, in.data() + i, 512);
+                live.processBlock (b, midi);
+                heard.insert (heard.end(), b.getReadPointer (0), b.getReadPointer (0) + 512);
+            }
+        }
+        const auto gainOver = [&] (double from, double to)
+        {
+            double a = 0, z = 0;
+            for (int i = (int) (from * rate); i < (int) (to * rate); ++i) { a += in[(size_t) i] * in[(size_t) i]; z += out[(size_t) (i + latency)] * out[(size_t) (i + latency)]; }
+            return 10 * std::log10 (z / a);
+        };
+        long moved = 0, notDry = 0;
+        for (int i = 0; i < part; ++i) moved += out[(size_t) (i + latency)] != in[(size_t) i];
+        for (int i = part * 2; i < total; ++i) moved += out[(size_t) (i + latency)] != in[(size_t) i];
+        for (int i = 0; i < total; ++i) notDry += dry[(size_t) (i + latency)] != in[(size_t) i];
+        std::printf ("      latency %.2f s; quiet passage raised by %.2f dB; %ld samples of the loud ones changed\n", latency / rate, gainOver (18.0, 21.0), moved);
+        check (std::abs (gainOver (18.0, 21.0) - 6.0) < 0.1, "the quiet passage is raised");
+        check (moved == 0, "the loud passages come out bit for bit: the gain is back down before they start");
+        check (notDry == 0, "the original is the input, not the input once raised");
+    }
 
     base.reset();
     std::printf ("\n%s\n", failures ? "FAILED" : "All good");

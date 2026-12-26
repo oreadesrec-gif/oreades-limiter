@@ -2,17 +2,19 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "Engine.h"
 #include "Loudness.h"
+#include "Rider.h"
 
-class LimiterProcessor : public juce::AudioProcessor
+class LimiterProcessor : public juce::AudioProcessor, private juce::AudioProcessorValueTreeState::Listener, private juce::AsyncUpdater
 {
 public:
     enum Listen { master, original, delta };
 
     LimiterProcessor();
+    ~LimiterProcessor() override;
 
     void prepareToPlay (double, int) override;
     void releaseResources() override {}
-    void reset() override { engine.reset(); }
+    void reset() override { engine.reset(); rider.reset(); for (auto& r : rawDelay) r.clear(); }
     bool isBusesLayoutSupported (const BusesLayout&) const override;
     void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
 
@@ -37,6 +39,7 @@ public:
 
     juce::AudioProcessorValueTreeState state;
     limiter::Engine engine;
+    limiter::Rider rider;           // raises the quiet passages, ahead of the limiter
     limiter::Loudness loudness;
     limiter::LoudnessMatch match;   // the master next to what enters the limiter
 
@@ -46,8 +49,19 @@ public:
     /** Master and original at the same loudness: the louder of the two is turned down. */
     std::atomic<bool> equalLevel { false };
 
+    /** Switches the rider and tells the host the new latency. Message thread, or while nothing plays. */
+    void applyRider();
+    bool riding() const noexcept { return riderOn; }
+
 private:
-    std::atomic<float> *gain, *ceiling, *selectivity, *clip, *clipSoftness, *midSide, *midSideBias, *returnStyle, *bypass;
+    std::atomic<float> *gain, *ceiling, *selectivity, *clip, *clipSoftness, *midSide, *midSideBias, *returnStyle, *liftOn, *liftMost, *liftBelow, *liftStrength, *liftFloor, *liftAhead, *bypass;
+    void parameterChanged (const juce::String&, float) override { triggerAsyncUpdate(); }
+    void handleAsyncUpdate() override { applyRider(); }
+    std::atomic<bool> riderOn { false };
+    float riderAhead = 0.0f;
+    limiter::Ring rawDelay[2];      // the input without the ride, brought to the output of the limiter
+    int rawPos = 0;
+    juce::AudioBuffer<float> raw;
     float masterTrim = 1.0f, originalTrim = 1.0f;
     limiter::TruePeak meter;
     std::vector<float> meterTail[2];

@@ -1,6 +1,6 @@
 # Oreades Limiter
 
-Limiteur de mastering VST3 qui baisse d'abord les fréquences responsables de chaque crête, au lieu de tout le signal. Version 0.10. Le plugin et l'outil de rendu sont en anglais ; les réglages ci-dessous portent leurs noms à l'écran.
+Limiteur de mastering VST3 qui baisse d'abord les fréquences responsables de chaque crête, au lieu de tout le signal. Version 0.11. Le plugin et l'outil de rendu sont en anglais ; les réglages ci-dessous portent leurs noms à l'écran.
 
 ## Installer
 
@@ -23,6 +23,12 @@ Au même endroit, `Oreades-File-Limiter-Windows` contient `Oreades File Limiter.
 | **Curseur à côté de Mid/Side** | Épargne le centre ou les côtés. À « Side 100% », les bandes ne touchent plus aux côtés : le centre prend la réduction, et l'étage large bande ce que le centre ne peut pas prendre |
 | **Master / Original / Delta** | Écoute du résultat, de l'entrée, ou de ce qui est retiré. Un rendu hors temps réel sort toujours le master |
 | **Equal loudness** | Niveau égal. Master et original à la même sonie, pour comparer sans être trompé par le volume. Le plus fort des deux est baissé, jamais l'autre monté. La sonie est celle des trois dernières secondes, mesurée comme dans la norme BS.1770 |
+
+### Remonter les passages faibles, en temps réel
+
+**Raise quiet passages** ajoute un gain lent avant le limiteur : il remonte les passages faibles et laisse les forts intacts, au bit près. **Look-ahead** (1 à 5 secondes, 3 par défaut) est l'avance qu'il a sur la musique, pour être redescendu avant qu'un passage fort commence. C'est une latence, annoncée à l'hôte ; coupé, il n'en ajoute aucune. La changer pendant la lecture coupe le son un instant. Les autres réglages sont ceux de l'application, décrits plus bas ; ici **under** se règle à la main, 3 LU sous **Integrated** pour commencer.
+
+L'application sur fichier fait mieux quand c'est possible : elle connaît toute l'œuvre, et ses mouvements peuvent être aussi lents qu'on veut. Ici le gain descend en 2 secondes environ avec 3 secondes d'avance, et remonte de 1,5 dB par seconde au plus.
 
 ## Fonctionnement
 
@@ -178,6 +184,6 @@ Plusieurs fichiers reçoivent le même gain. `--loudness` cherche celui qui donn
     cmake --build build --config Release --parallel
     ctest --test-dir build -C Release --output-on-failure
 
-`src/Engine.*`, `Clipper`, `Fft`, `GainSmoother`, `Ring`, `TruePeak`, `Loudness` et `tools/render.cpp` ne dépendent pas de JUCE. `plugin_test image.png` écrit une image de la fenêtre.
+`src/Engine.*`, `Clipper`, `Fft`, `GainSmoother`, `Ring`, `TruePeak`, `Loudness`, `Rider` et `tools/render.cpp` ne dépendent pas de JUCE. `plugin_test image.png` écrit une image de la fenêtre.
 
 JUCE 8 est sous licence AGPLv3 ou commerciale. Police Figtree : SIL Open Font License, voir `assets/Figtree-LICENSE.txt`.
