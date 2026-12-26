@@ -1,6 +1,6 @@
 # Oreades Limiter
 
-Limiteur de mastering VST3 qui baisse d'abord les fréquences responsables de chaque crête, au lieu de tout le signal. Version 0.8. Le plugin et l'outil de rendu sont en anglais ; les réglages ci-dessous portent leurs noms à l'écran.
+Limiteur de mastering VST3 qui baisse d'abord les fréquences responsables de chaque crête, au lieu de tout le signal. Version 0.9. Le plugin et l'outil de rendu sont en anglais ; les réglages ci-dessous portent leurs noms à l'écran.
 
 ## Installer
 
@@ -17,7 +17,7 @@ Au même endroit, `Oreades-File-Limiter-Windows` contient `Oreades File Limiter.
 | **Clip** | Écrêtage. Rabote le sommet des crêtes courtes avant le limiteur, de 0 à 6 dB au plus par crête et jamais sous le plafond. Le limiteur prend le reste, et toutes les crêtes qui durent. À 0 dB, rien n'est écrêté |
 | **Softness** | Douceur, sous Clip. 0 % : écrêtage dur. Plus haut, l'angle devient une courbe qui commence sous le niveau d'écrêtage, d'autant plus bas que la crête dépasse. La crête finit à la même hauteur, avec moins d'harmoniques aiguës |
 | **Ceiling** | Plafond. Crête vraie maximale, de -6 à 0 dBTP |
-| **Release** | Retour, sous Ceiling. Comment le gain remonte après une crête brève et isolée. **Long** : comme jusqu'à la 0.5, 20 ms d'attente puis 60 à 180 ms. **Short** : quelques millisecondes. **Fitted** : la réduction s'arrête avec la crête, le gain remonte comme il est descendu. Une note tenue garde son retour lent dans les trois cas |
+| **Release** | Retour, sous Ceiling. **Short** (par défaut) : après une crête brève et isolée, le gain remonte en quelques millisecondes. **Fitted** : la réduction s'arrête avec la crête, le gain remonte comme il est descendu. **Steady** : le gain est tenu aussi longtemps que le son est tenu, pour ne pas respirer avec les battements d'un accord (orgue, cordes, chœur). C'est le plus stable et le moins fort |
 | **Selectivity** | Sélectivité. 0 % : limiteur large bande. 100 % : les bandes qui font la crête prennent toute la réduction possible, 6 dB au plus par bande |
 | **Mid/Side** | Le centre (mid) et les côtés (side) de chaque bande perdent chacun leur part de la crête, au lieu de baisser ensemble. Sans effet à 0 % de sélectivité |
 | **Curseur à côté de Mid/Side** | Épargne le centre ou les côtés. À « Side 100% », les bandes ne touchent plus aux côtés : le centre prend la réduction, et l'étage large bande ce que le centre ne peut pas prendre |
@@ -37,6 +37,10 @@ En stéréo, les deux canaux partagent les mêmes réductions : l'image ne bouge
 Latence : environ 110 ms, annoncée à l'hôte.
 
 Le limiteur lit les crêtes 85 ms avant de les juger : il sait donc si une autre crête arrive. S'il n'en vient aucune dans les 35 ms, l'attente avant le retour ne sert à rien et elle est supprimée. S'il n'en vient aucune dans les 80 ms et que la réduction a duré peu, le retour est celui choisi par **Release**. Plus la réduction a duré, plus le retour redevient le retour habituel : à partir de 125 ms environ, rien ne change.
+
+Quand la réduction dure, l'attente avant le retour passe de 20 à 40 ms : c'est l'écart entre deux crêtes d'un 16 Hz, ou de deux notes voisines. Jusqu'à la 0.8, un 16 Hz tenu avait -58 dB de troisième harmonique, et une seconde mineure -43 dB de résidus ; les deux sont maintenant sous -140 dB.
+
+Un accord tempéré est un autre cas. La hauteur de ses crêtes monte et descend avec les battements entre les notes, sur une seconde ou plus. Suivre ces battements donne de la sonie, et fait respirer le gain avec l'accord. **Steady** choisit de ne pas les suivre. Accord de la majeur tenu, 3 dB au-dessus du plafond : résidus à moins de 10 Hz des notes à -30 dB avec Short, -44 dB avec Steady. Prix sur de vrais enregistrements à +4 dB : 0,1 à 1,4 LU de sonie en moins, le plus sur les tutti d'orchestre.
 
 Le banc de filtres est la partie coûteuse. Il ne tourne qu'autour d'une crête qui dépasse le plafond et tant qu'une bande est encore baissée, soit environ 5 secondes après une crête. Le reste du temps le limiteur ne fait que lire les crêtes.
 
@@ -64,7 +68,7 @@ Après l'écrêtage, le sommet d'une crête remonte un peu au-dessus du niveau v
 
 Retour après une crête isolée : une attaque d'une demi-milliseconde, 3 dB au-dessus du plafond, sur une musique calme. Durée pendant laquelle la sortie diffère de l'entrée de plus de -80 dB, et niveau de ce qui est retiré à plus de 5 ms de la crête, par rapport au signal :
 
-| | Long | Short | Fitted |
+| | Steady | Short | Fitted |
 |---|---|---|---|
 | Écrêteur, puis limiteur | 115 ms, -57 dB | 7 ms, -81 dB | 3,5 ms, -90 dB |
 | Bandes seules (sélectivité 100 %) | plus de 500 ms, -24 dB | 123 ms, -49 dB | 21 ms, -59 dB |
@@ -72,11 +76,28 @@ Retour après une crête isolée : une attaque d'une demi-milliseconde, 3 dB au-
 
 Pour comparaison, un creux de gain large bande ajusté à la crête avec 0,3 ms de marge, comme le décrit le manuel de Peak Tamer (simulé, pas leur logiciel) : 0,7 ms, rien au-delà. Le même creux sur une note grave tenue avec un aigu dessus laisse des résidus à -5 dB autour de l'aigu ; le limiteur, -111 dB, quel que soit le retour choisi. Toutes les mesures de distorsion de cette page sont identiques dans les trois cas.
 
+### Sur de la vraie musique
+
+Extraits de 25 secondes d'enregistrements du domaine public (Musopen : Haydn, Beethoven, Grieg, Bach au piano) et d'une basse-batterie, 4 dB au-dessus du plafond. Audibilité de ce qui est retiré, comparé à ce que la musique masque (rapport bruit sur masque moyen ; plus bas est mieux), à sonie égale à 0,2 LU près :
+
+| Sélectivité | 0 % | 60 % | 100 % |
+|---|---|---|---|
+| Haydn, quatuor | -24 dB | -28 dB | -33 dB |
+| Bach, piano | -17 dB | -22 dB | -26 dB |
+| Grieg, *La Mort d'Åse* | -12 dB | -17 dB | -20 dB |
+| Beethoven, *Egmont* | -10 dB | -13 dB | -15 dB |
+| Grieg, *Le Roi de la montagne* | -7 dB | -10 dB | -12 dB |
+| Basse-batterie | -24 dB | -28 dB | -29 dB |
+
+C'est un modèle, pas une écoute. Sur la bande la plus exposée, 60 % fait souvent mieux que 100 %.
+
+Répartir la réduction selon le masquage (la donner aux bandes que leurs voisines couvrent) a été essayé sur les mêmes extraits et n'a pas été gardé : aucune différence mesurable. Une bande assez faible pour être masquée ne pèse presque rien dans la crête.
+
 ## L'application sur fichier
 
 `Oreades File Limiter` est le même limiteur, appliqué à un fichier WAV entier, avec le fichier sous les yeux. Elle se lance sans installation.
 
-1. **Open...** ou glisser un fichier dans la fenêtre. Le fichier est lu une fois : forme d'onde, crête vraie, sonie intégrée, plage de sonie.
+1. **Open...** ou glisser un ou plusieurs fichiers dans la fenêtre. Chaque fichier est lu une fois : forme d'onde, crête vraie, sonie intégrée, plage de sonie. Une proposition de gain et de plafond s'affiche ; **Suggest** la prend.
 2. Les deux lignes orange sont le plafond. Ce qui les dépasse, en orange, est ce que le limiteur aura à traiter ; cela bouge avec **Gain** et **Ceiling**, sans rien calculer. Sous les chiffres, une phrase dit combien de crêtes dépassent, pendant combien de temps, et de combien.
 3. **Process** écrit le master à côté du fichier (`nom.master.wav`), avec un rapport en texte (`nom.master.txt`) qui contient les réglages, les chiffres et la liste complète des interventions. **Delta file** écrit aussi ce qui a été retiré.
 4. Le master se dessine par-dessus le fichier, et en dessous ce que chaque étage a retiré. La liste à droite donne chaque intervention : instant, durée, dépassement, et ce qu'ont pris l'écrêteur, les bandes (avec leur fréquence) et l'étage large bande. Un clic sur une ligne y amène la forme d'onde ; un clic sur un titre de colonne trie.
@@ -84,13 +105,25 @@ Pour comparaison, un creux de gain large bande ajusté à la crête avec 0,3 ms 
 
 Dans la forme d'onde : molette pour zoomer, glisser pour se déplacer, double-clic pour tout revoir. Dès qu'un réglage bouge, les résultats de l'ancien réglage sont retirés de l'écran. Une intervention est un passage où un étage retire au moins 0,1 dB ; en dessous, c'est la fin d'un retour.
 
-L'écoute (avant, après, delta) n'est pas encore dans l'application.
+**Suggest** : le plus grand gain pour lequel aucune crête ne dépasse le plafond de plus de 3 dB, et le fichier ne le dépasse pas plus de 0,5 % du temps. Plafond de -1 dBTP, ou -2 si le master devait être plus fort que -14 LUFS.
+
+**Loudness** : au lieu du gain, la sonie intégrée voulue. Le gain qui la donne est cherché en rendant et en mesurant.
+
+### Écouter
+
+**Play** (ou la barre d'espace) joue le fichier ; un clic dans la forme d'onde y déplace la lecture. **Original**, **Master** et **Delta** (touches 1, 2, 3) passent de l'un à l'autre au même instant de la musique, sans coupure. **Equal loudness** baisse le plus fort des deux. **Loop** tourne sur l'intervention choisie dans la liste, ou sur un passage tracé avec la touche Maj. **Audio...** choisit la sortie ; elle est réglée sur la fréquence du fichier si elle l'accepte.
+
+**Blind test** : X est l'original ou le master, tiré au sort. On écoute A, B et X, on dit lequel est X, et on recommence. À la fin, l'application dit combien de fois le hasard ferait aussi bien : à 5 % ou moins, la différence s'entend.
+
+### Album
+
+Plusieurs fichiers forment un album, dans l'ordre de leurs noms. Tous reçoivent le même gain et les mêmes réglages : les écarts entre les pistes restent ceux des mixages. Avec **Loudness**, la sonie demandée est celle de l'album entier. **Loudness range** s'applique à chaque piste séparément. Un master n'est jamais écrit par-dessus un fichier de l'album.
 
 ## Rendre un fichier
 
     oreades-render file.wav --gain 4 --ceiling -1 --selectivity 60 --clip 2 --softness 50 --mid-side --protect 60
 
-`--release long`, `short` ou `fitted` choisit le retour après une crête isolée. `--short-peak 1 --long-peak 3.5` change les deux durées de l'écrêteur, en millisecondes, pour les essayer à l'oreille.
+`--release steady`, `short` ou `fitted` choisit le retour. `--short-peak 1 --long-peak 3.5` change les deux durées de l'écrêteur, en millisecondes, pour les essayer à l'oreille.
 
 Écrit `file.master.wav` et `file.delta.wav` à côté du fichier (master + delta = le fichier avec son gain), et affiche la crête vraie et la sonie avant et après, la sonie prise par le limiteur, la part d'échantillons modifiés, le niveau de ce qui est retiré et la réduction la plus forte. Fichiers mono ou stéréo, 16, 24 ou 32 bits, RF64 compris. Sortie en 32 bits flottant, ou en 24 bits sans dither avec `--24`. Sans réglage, la commande affiche la liste complète.
 
@@ -107,6 +140,13 @@ L'écoute (avant, après, delta) n'est pas encore dans l'application.
 `--range-from loud` baisse les passages forts au lieu de remonter les faibles ; `--range-from both` fait moitié-moitié. Si la cible ne peut pas être atteinte avec des mouvements aussi lents, l'outil le dit en toutes lettres et sort avec le code 3.
 
 Avec `--range`, le delta est ce que le limiteur retire après la courbe de gain : master + delta = le fichier avec son gain et sa courbe.
+
+### Album et proposition
+
+    oreades-render 01.wav 02.wav 03.wav --loudness -16
+    oreades-render 01.wav 02.wav 03.wav --suggest
+
+Plusieurs fichiers reçoivent le même gain. `--loudness` cherche celui qui donne la sonie voulue à l'ensemble ; `--suggest` prend le gain et le plafond proposés.
 
 ## Compiler
 

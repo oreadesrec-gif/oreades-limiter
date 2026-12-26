@@ -132,6 +132,41 @@ int selfTest()
         check (placed && estimate (file, 0.0, set.ceiling).peaks == 3, "three attacks give three events, each at its place, and the estimate had counted three");
     }
     {
+        // An album: the file above, and the same 6 dB lower. One gain, a loudness for the two together.
+        const auto second = dir / "oreades-self-test-2.wav", secondMaster = dir / "oreades-self-test-2.master.wav";
+        std::vector<Track> tracks (2);
+        Analysis files[2];
+        {
+            WavIn in; WavOut out;
+            in.open (source);
+            out.open (second, rate, 2, false);
+            std::vector<float> l (kBlock), r (kBlock);
+            for (int got; (got = in.next (l.data(), r.data())) > 0;)
+            {
+                for (int i = 0; i < got; ++i) { l[(size_t) i] *= 0.5f; r[(size_t) i] *= 0.5f; }
+                out.write (l.data(), r.data(), got);
+            }
+            out.close();
+        }
+        analyse (source, files[0]); analyse (second, files[1]);
+        tracks[0].input = source; tracks[0].master = masterPath; tracks[0].file = &files[0];
+        tracks[1].input = second; tracks[1].master = secondMaster; tracks[1].file = &files[1];
+        Settings set;
+        set.loudness = std::round (integratedOf ({ &files[0].blocks, &files[1].blocks })) + 3.0;
+        double album = 0.0;
+        const auto error = processAlbum (tracks, set, album);
+        std::printf ("      album wanted at %.1f LUFS: %.2f with %.1f dB; tracks %.1f and %.1f LUFS\n", set.loudness, album, set.gain, tracks[0].result.lufsOut, tracks[1].result.lufsOut);
+        check (error.empty() && std::abs (album - set.loudness) <= 0.1, "an album reaches the loudness asked for");
+        check (std::abs (tracks[0].result.lufsDriven - tracks[1].result.lufsDriven - 6.02) < 0.1 && std::abs (integratedOf ({ &files[0].blocks }) - files[0].integrated) < 0.1,
+               "with one gain for all: the level between the tracks is kept");
+        const auto s = suggest ({ &files[0], &files[1] });
+        const auto e = estimate (files[0], s.gain, s.ceiling);
+        check (s.gain >= 0.0 && e.highest <= 3.05, "the suggestion leaves no peak more than 3 dB over the ceiling");
+        tracks[1].input = masterPath;
+        check (! processAlbum (tracks, set, album).empty(), "a master is not written over a file of the album");
+        for (const auto& p : { second, secondMaster }) { std::error_code ignored; fs::remove (p, ignored); }
+    }
+    {
         // Loud and quiet passages, 24 LU apart, to bring within 12 LU.
         WavOut out;
         out.open (source, rate, 2, false);
@@ -168,23 +203,26 @@ int selfTest()
 
 void usage()
 {
-    std::printf ("\nOreades Limiter, rendering a WAV file\n\n"
-                 "  oreades-render file.wav [settings]\n\n"
+    std::printf ("\nOreades Limiter, rendering WAV files\n\n"
+                 "  oreades-render file.wav [more files.wav] [settings]\n\n"
+                 "Several files are an album: the same settings and the same gain for all.\n\n"
                  "  --gain 4            gain in dB (default 0)\n"
+                 "  --loudness -16      integrated loudness wanted, in LUFS, for all the files together: finds the one gain that gives it\n"
+                 "  --suggest           takes the gain and the ceiling from the files: the most gain that leaves the limiter a light task\n"
                  "  --ceiling -1        maximum true peak in dBTP (default -1)\n"
                  "  --selectivity 60    from 0 to 100%% (default 60)\n"
                  "  --clip 2            clip depth in dB (default 0: off)\n"
                  "  --softness 50       softness of the clip, from 0 to 100%% (default 0: hard)\n"
                  "  --short-peak 1      time over the ceiling, in ms, up to which a peak is clipped at full depth\n"
                  "  --long-peak 3.5     time, in ms, from which it is left to the limiter\n"
-                 "  --release short     how the gain comes back after a short, isolated peak: long, short (default) or fitted\n"
+                 "  --release short     how the gain comes back: short (default) or fitted after a short, isolated peak; steady holds it through held chords\n"
                  "  --range 20          loudness range wanted at most, in LU (EBU Tech 3342): a slow gain ride before the limiter\n"
                  "  --range-from quiet  what the ride moves: quiet (raises the quiet passages, default), loud (lowers the loud ones) or both\n"
                  "  --range-time 6      seconds a gain move takes (default 6)\n"
                  "  --mid-side          mid and side processed separately\n"
                  "  --protect 60        in mid/side: from -100 (mid protected) to 100 (side protected)\n"
                  "  --events 10         how many of the places where the limiter worked are listed, deepest first (default 10)\n"
-                 "  --out path          start of the names of the files written (default: next to the file)\n"
+                 "  --out path          start of the names of the files written (one file only; default: next to the file)\n"
                  "  --24                writes 24-bit without dither, instead of 32-bit float\n"
                  "  --no-delta          does not write the file of what is removed\n\n"
                  "Writes file.master.wav and file.delta.wav (master + delta = the file with its gain and its ride),\n"
@@ -194,8 +232,9 @@ void usage()
 int main_ (const std::vector<fs::path>& args)
 {
     Settings set;
-    fs::path input, prefix;
-    bool wantDelta = true;
+    fs::path prefix;
+    std::vector<fs::path> inputs;
+    bool wantDelta = true, wantSuggestion = false;
     double events = 10.0;
     for (size_t i = 0; i < args.size(); ++i)
     {
@@ -215,6 +254,8 @@ int main_ (const std::vector<fs::path>& args)
         bool ok = true;
         if (a == "--self-test") return selfTest();
         else if (a == "--gain") ok = value (-24.0, 24.0, set.gain);
+        else if (a == "--loudness") ok = value (-40.0, -5.0, set.loudness);
+        else if (a == "--suggest") wantSuggestion = true;
         else if (a == "--ceiling") ok = value (-12.0, 0.0, set.ceiling);
         else if (a == "--selectivity") ok = value (0.0, 100.0, set.selectivity);
         else if (a == "--clip") ok = value (0.0, 6.0, set.clip);
@@ -236,7 +277,7 @@ int main_ (const std::vector<fs::path>& args)
         else if (a == "--release")
         {
             const auto which = word();
-            if (which == "long") set.returnStyle = ReleaseState::asBefore;
+            if (which == "steady") set.returnStyle = ReleaseState::steady;
             else if (which == "short") set.returnStyle = ReleaseState::shortened;
             else if (which == "fitted") set.returnStyle = ReleaseState::fitted;
             else ok = false;
@@ -246,25 +287,54 @@ int main_ (const std::vector<fs::path>& args)
         else if (a == "--no-delta") wantDelta = false;
         else if (a == "--out") { if (i + 1 < args.size()) prefix = args[++i]; else ok = false; }
         else if (a.rfind ("--", 0) == 0) ok = false;
-        else input = args[i];
+        else inputs.push_back (args[i]);
         if (! ok) { std::printf ("\nSetting not understood: %s\n", a.c_str()); usage(); return 2; }
     }
-    if (input.empty()) { usage(); return 2; }
-    if (prefix.empty()) { prefix = input; prefix.replace_extension(); }
-    auto masterPath = prefix, deltaPath = prefix;
-    masterPath += ".master.wav"; deltaPath += ".delta.wav";
-    if (! wantDelta) deltaPath.clear();
+    if (inputs.empty() || (inputs.size() > 1 && ! prefix.empty())) { usage(); return 2; }
 
-    Analysis file; Result result;
-    auto error = analyse (input, file);
-    if (error.empty()) error = process (input, masterPath, deltaPath, set, file, result);
-    if (! error.empty())
+    std::vector<Analysis> files (inputs.size());
+    std::vector<Track> tracks (inputs.size());
+    std::vector<const Analysis*> all;
+    for (size_t i = 0; i < inputs.size(); ++i)
     {
-        std::printf ("\n%s: %s\n\n", shown (input).c_str(), error.c_str());
+        if (const auto error = analyse (inputs[i], files[i]); ! error.empty())
+        {
+            std::printf ("\n%s: %s\n\n", shown (inputs[i]).c_str(), error.c_str());
+            return 1;
+        }
+        auto start = prefix;
+        if (start.empty()) { start = inputs[i]; start.replace_extension(); }
+        tracks[i].input = inputs[i];
+        tracks[i].file = &files[i];
+        tracks[i].master = start; tracks[i].master += ".master.wav";
+        if (wantDelta) { tracks[i].delta = start; tracks[i].delta += ".delta.wav"; }
+        all.push_back (&files[i]);
+    }
+    if (wantSuggestion)
+    {
+        const auto s = suggest (all);
+        set.gain = s.gain; set.ceiling = s.ceiling;
+        std::printf ("\n  suggested  : gain %s dB, ceiling %s dBTP\n", num (s.gain).c_str(), num (s.ceiling).c_str());
+    }
+
+    double albumLoudness = -100.0;
+    if (const auto error = processAlbum (tracks, set, albumLoudness); ! error.empty())
+    {
+        std::printf ("\n%s\n\n", error.c_str());
         return 1;
     }
-    std::fputs (describe (shown (input.filename()), shown (masterPath.filename()), deltaPath.empty() ? std::string() : shown (deltaPath.filename()), set, file, result, (int) events).c_str(), stdout);
-    return set.range > 0.0 && result.rangeOut > set.range + 0.005 ? 3 : 0;
+    bool inRange = true;
+    for (size_t i = 0; i < tracks.size(); ++i)
+    {
+        const auto& t = tracks[i];
+        std::fputs (describe (shown (t.input.filename()), shown (t.master.filename()), t.delta.empty() ? std::string() : shown (t.delta.filename()), set, files[i], t.result, (int) events).c_str(), stdout);
+        inRange &= set.range <= 0.0 || t.result.rangeOut <= set.range + 0.005;
+    }
+    const bool loudEnough = set.loudness >= 0.0 || std::abs (albumLoudness - set.loudness) <= 0.15;
+    if (tracks.size() > 1 || set.loudness < 0.0)
+        std::printf ("  %s : %s LUFS integrated, gain %s dB%s\n\n", tracks.size() > 1 ? "album     " : "all       ", num (albumLoudness).c_str(), num (set.gain).c_str(),
+                     loudEnough ? "" : "   THE LOUDNESS WANTED IS NOT REACHED (the gain goes from -12 to 18 dB)");
+    return inRange && loudEnough ? 0 : 3;
 }
 }
 

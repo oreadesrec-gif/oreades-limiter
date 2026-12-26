@@ -359,8 +359,8 @@ ReturnSwitch::ReturnSwitch (LimiterProcessor& p)
                 for (int i = 0; i < choices.size(); ++i) choices[i]->setToggleState (i == juce::roundToInt (v), juce::dontSendNotification);
             })
 {
-    const char* names[] { "Long", "Short", "Fitted" };
-    const char* tips[] { "As up to version 0.5: after every peak the gain waits 20 ms, then comes back in 60 to 180 ms.",
+    const char* names[] { "Steady", "Short", "Fitted" };
+    const char* tips[] { "Holds the gain for as long as the sound is held, so that it does not breathe with the beats of a chord (organ, strings, choir). The steadiest, and the least loud: on a dense passage it takes about 1 to 1.5 LU more.",
                          "After a short, isolated peak the gain comes back in a few milliseconds. A held note keeps its slow release.",
                          "After a short, isolated peak the reduction ends with the peak: the gain comes back the way it went down. A held note keeps its slow release." };
     for (int i = 0; i < 3; ++i)

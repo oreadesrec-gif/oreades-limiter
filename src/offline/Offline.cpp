@@ -2,6 +2,8 @@
 #include "../Engine.h"
 #include <chrono>
 #include <cstdio>
+#include <memory>
+#include <thread>
 
 namespace limiter::offline
 {
@@ -31,6 +33,26 @@ struct PeakMeter
             std::copy (in[c], in[c] + n, t + TruePeak::kTaps - 1);
             for (int i = 0; i < n; ++i) peak = std::max (peak, reader.between (t + i));
             std::copy (t + n, t + n + TruePeak::kTaps - 1, t);
+        }
+    }
+};
+
+/** The K-weighted power of every tenth of a second. */
+struct BlockMeter
+{
+    KWeighting weighting;
+    KWeighting::Channel state[2];
+    int hop = 4800, filled = 0;
+    double sum = 0.0;
+    std::vector<double> blocks;
+    void prepare (double rate) { weighting.prepare (rate); hop = std::max (1, (int) std::lround (rate * 0.1)); }
+    void feed (const float* left, const float* right, int n)
+    {
+        for (int i = 0; i < n; ++i)
+        {
+            const double x = weighting.run (state[0], left[i]), y = weighting.run (state[1], right[i]);
+            sum += x * x + y * y;
+            if (++filled == hop) { blocks.push_back (sum / hop); sum = 0.0; filled = 0; for (auto& c : state) KWeighting::settle (c); }
         }
     }
 };
@@ -144,6 +166,8 @@ std::string render (const fs::path& input, const fs::path& masterPath, const fs:
 
     Loudness loudDriven, loudOut;
     PeakMeter peakOut;
+    BlockMeter blocks;
+    blocks.prepare (in.rate);
     loudDriven.prepare (in.rate); loudOut.prepare (in.rate);
     peakOut.prepare (in.rate);
 
@@ -245,6 +269,7 @@ std::string render (const fs::path& input, const fs::path& masterPath, const fs:
         if (wantDelta) delta.write (removedL.data(), removedR.data(), count);
         loudDriven.process (gl, gr, count);
         loudOut.process (l, r, count);
+        blocks.feed (l, r, count);
         peakOut.feed (l, r, count);
         toWrite -= (uint64_t) count;
         written += (uint64_t) count;
@@ -255,6 +280,7 @@ std::string render (const fs::path& input, const fs::path& masterPath, const fs:
 
     res.speed = file.seconds() / std::max (1.0e-6, std::chrono::duration<double> (std::chrono::steady_clock::now() - begin).count());
     res.peakOut = dB (peakOut.peak);
+    res.blocks = std::move (blocks.blocks);
     res.lufsDriven = loudDriven.integrated; res.lufsOut = loudOut.integrated; res.rangeOut = loudOut.range;
     res.changed = in.frames ? (double) changed / (double) in.frames : 0.0;
     res.removedDb = masterPower > 0.0 && removedPower > 0.0 ? 10.0 * std::log10 (removedPower / masterPower) : -200.0;
@@ -330,17 +356,14 @@ std::string analyse (const fs::path& input, Analysis& a, Progress* progress)
     const size_t points = (size_t) (in.frames / (uint64_t) a.bucket) + 1;
     a.low.assign (points, 0.0f); a.high.assign (points, 0.0f);
 
-    KWeighting weighting;
-    weighting.prepare (in.rate);
-    KWeighting::Channel state[2];
+    BlockMeter blocks;
+    blocks.prepare (in.rate);
     Loudness loudness;
     loudness.prepare (in.rate);
     PeakMeter peak;
     peak.prepare (in.rate);
 
     std::vector<float> left (kBlock), right (kBlock);
-    double sum = 0.0;
-    int filled = 0;
     uint64_t frame = 0;
     while (in.done < in.frames)
     {
@@ -353,17 +376,16 @@ std::string analyse (const fs::path& input, Analysis& a, Progress* progress)
         if (n == 0) break;
         loudness.process (left.data(), right.data(), n);
         peak.feed (left.data(), right.data(), n);
+        blocks.feed (left.data(), right.data(), n);
         for (int i = 0; i < n; ++i, ++frame)
         {
             const float l = left[(size_t) i], r = right[(size_t) i];
             const auto p = (size_t) (frame / (uint64_t) a.bucket);
             a.low[p] = std::min ({ a.low[p], l, r });
             a.high[p] = std::max ({ a.high[p], l, r });
-            const double x = weighting.run (state[0], l), y = weighting.run (state[1], r);
-            sum += x * x + y * y;
-            if (++filled == a.hop) { a.blocks.push_back (sum / a.hop); sum = 0.0; filled = 0; for (auto& c : state) KWeighting::settle (c); }
         }
     }
+    a.blocks = std::move (blocks.blocks);
     a.truePeak = dB (peak.peak);
     a.integrated = loudness.integrated;
     a.range = loudness.range;
@@ -413,6 +435,119 @@ std::string process (const fs::path& input, const fs::path& master, const fs::pa
     return {};
 }
 
+double integratedOf (const std::vector<const std::vector<double>*>& all)
+{
+    std::vector<double> windows;   // 400 ms, one every tenth of a second, none across two files
+    for (const auto* blocks : all)
+        for (size_t k = 3; k < blocks->size(); ++k)
+        {
+            const double p = ((*blocks)[k] + (*blocks)[k - 1] + (*blocks)[k - 2] + (*blocks)[k - 3]) / 4.0;
+            if (LoudnessRange::toLufs (p) >= -70.0) windows.push_back (p);
+        }
+    const auto mean = [&] (double least)
+    {
+        double sum = 0.0; size_t n = 0;
+        for (double p : windows) if (p >= least) { sum += p; ++n; }
+        return n > 0 ? sum / (double) n : 0.0;
+    };
+    return LoudnessRange::toLufs (mean (mean (0.0) * 0.1));   // the gate: 10 LU under the mean
+}
+
+std::string processAlbum (std::vector<Track>& tracks, Settings& set, double& albumLoudness, Progress* progress)
+{
+    if (tracks.empty()) return {};
+    for (const auto& t : tracks)   // a master is never written over a file that is being read
+        for (const auto& other : tracks)
+            for (const auto* out : { &t.master, &t.delta })
+            {
+                std::error_code ignored;
+                if (! out->empty() && (*out == other.input || fs::equivalent (*out, other.input, ignored)))
+                    return shown (other.input.filename()) + " is both a file to process and the result of another one: take it out of the list";
+            }
+    const auto measured = [&] (bool masters)
+    {
+        std::vector<const std::vector<double>*> all;
+        for (const auto& t : tracks) all.push_back (masters ? &t.result.blocks : &t.file->blocks);
+        return integratedOf (all);
+    };
+    constexpr double lowest = -12.0, highest = 18.0;   // gain, dB
+    const auto rounded = [&] (double g) { return std::clamp (std::round (g * 10.0) / 10.0, lowest, highest); };
+    const bool search = set.loudness < 0.0;
+    if (search) set.gain = rounded (set.loudness - measured (false));
+
+    const int workers = std::clamp ((int) std::thread::hardware_concurrency() - 1, 1, (int) std::min<size_t> (tracks.size(), 8));
+    double lastGain = 0.0, lastLoudness = 0.0;
+    const int passes = search ? 5 : 1;
+    for (int pass = 0; pass < passes; ++pass)
+    {
+        std::vector<Progress> each (tracks.size());
+        std::vector<std::string> errors (tracks.size());
+        std::atomic<size_t> next { 0 };
+        std::atomic<int> running { workers };
+        std::vector<std::thread> threads;
+        for (int w = 0; w < workers; ++w)
+            threads.emplace_back ([&]
+            {
+                for (size_t i; (i = next++) < tracks.size();)
+                    errors[i] = process (tracks[i].input, tracks[i].master, tracks[i].delta, set, *tracks[i].file, tracks[i].result, &each[i]);
+                --running;
+            });
+        while (running > 0)
+        {
+            std::this_thread::sleep_for (std::chrono::milliseconds (15));
+            if (progress == nullptr) continue;
+            double done = 0.0, total = 0.0;
+            for (size_t i = 0; i < tracks.size(); ++i)
+            {
+                if (progress->cancel) each[i].cancel = true;
+                done += each[i].done * (double) tracks[i].file->frames;
+                total += (double) tracks[i].file->frames;
+            }
+            progress->done = total > 0.0 ? (float) (done / total) : 1.0f;
+        }
+        for (auto& t : threads) t.join();
+        for (size_t i = 0; i < tracks.size(); ++i)
+            if (! errors[i].empty()) return (tracks.size() > 1 ? shown (tracks[i].input.filename()) + ": " : std::string()) + errors[i];
+
+        albumLoudness = measured (true);
+        if (! search || std::abs (albumLoudness - set.loudness) <= 0.06 || pass == passes - 1) break;
+        // The limiter takes a part of every decibel given: how much is read from the last two tries.
+        const double slope = pass == 0 || std::abs (set.gain - lastGain) < 0.05 ? 1.0 : std::clamp ((albumLoudness - lastLoudness) / (set.gain - lastGain), 0.15, 1.2);
+        lastGain = set.gain;
+        lastLoudness = albumLoudness;
+        set.gain = rounded (set.gain + (set.loudness - albumLoudness) / slope);
+        if (std::abs (set.gain - lastGain) < 0.05) break;   // as close as a tenth of a decibel gets, or at the end of the range
+    }
+    return {};
+}
+
+Suggestion suggest (const std::vector<const Analysis*>& files)
+{
+    Suggestion s;
+    std::vector<const std::vector<double>*> blocks;
+    for (const auto* f : files) blocks.push_back (&f->blocks);
+    const double loudness = integratedOf (blocks);
+    const auto light = [&] (double gain)
+    {
+        for (const auto* f : files)
+        {
+            const auto e = estimate (*f, gain, s.ceiling);
+            if (e.highest > 3.0 || e.seconds > 0.005 * f->seconds()) return false;
+        }
+        return true;
+    };
+    const auto most = [&]
+    {
+        double g = 0.0;
+        while (g + 0.1 <= 18.0 && light (g + 0.1)) g += 0.1;
+        return std::round (g * 10.0) / 10.0;
+    };
+    s.gain = most();
+    if (loudness + s.gain > -14.0) { s.ceiling = -2.0; s.gain = most(); }   // loud masters overshoot more once coded
+    s.loudness = loudness + s.gain;
+    return s;
+}
+
 std::string describe (const std::string& fileName, const std::string& masterName, const std::string& deltaName, const Settings& set, const Analysis& a, const Result& r, int eventsShown)
 {
     std::string out;
@@ -428,13 +563,14 @@ std::string describe (const std::string& fileName, const std::string& masterName
     add ("\n  file       : %s, %.0f Hz, %d-bit%s, %s, %s\n", fileName.c_str(), a.rate, a.bits, a.isFloat ? " float" : "", a.channels == 1 ? "mono" : "stereo", length (a.seconds()).c_str());
     add ("  settings   : gain %s dB, ceiling %s dBTP, selectivity %s%%, clip %s dB", signedNum (set.gain).c_str(), num (set.ceiling).c_str(), num (set.selectivity, 0).c_str(), num (set.clip).c_str());
     if (set.clip > 0.0) add (" (softness %s%%)", num (set.softness, 0).c_str());
-    add (", release %s", set.returnStyle == ReleaseState::asBefore ? "long" : set.returnStyle == ReleaseState::fitted ? "fitted" : "short");
+    add (", release %s", set.returnStyle == ReleaseState::steady ? "steady" : set.returnStyle == ReleaseState::fitted ? "fitted" : "short");
     if (set.midSide)
     {
         add (", mid/side");
         if (std::abs (set.protect) >= 0.5) add (" (%s protected %s%%)", set.protect > 0 ? "side" : "mid", num (std::abs (set.protect), 0).c_str());
     }
     if (set.range > 0.0) add (", loudness range %s LU at most", num (set.range).c_str());
+    if (set.loudness < 0.0) add (", gain found for %s LUFS", num (set.loudness).c_str());
     add ("\n\n                        original      master\n");
     add ("  true peak            %8s    %8s   dBTP\n", num (a.truePeak, 2).c_str(), num (r.peakOut, 2).c_str());
     add ("  integrated loudness  %8s    %8s   LUFS\n", lufs (a.integrated).c_str(), lufs (r.lufsOut).c_str());

@@ -1,6 +1,7 @@
 #pragma once
 #include "../src/Look.h"
-#include "../src/offline/Offline.h"
+#include "Player.h"
+#include <juce_audio_utils/juce_audio_utils.h>
 #include <thread>
 
 /** The limiter on a whole file, with the file in front of you: what it holds,
@@ -42,17 +43,24 @@ public:
     void showAll();
     void showEvent (const Event&);
     void clearSelection() { selected = false; repaint(); }
+    void setPlace (double seconds);              // where the playback is; negative: nowhere
+    double selectionFrom() const noexcept { return selectedFrom; }
+    double selectionLength() const noexcept { return selected ? selectedLength : 0.0; }
+    std::function<void (double)> onPlace;        // a click
+    std::function<void()> onSelect;              // a stretch drawn with shift held
 
     void paint (juce::Graphics&) override;
     void resized() override { stale = true; }
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
     void mouseDoubleClick (const juce::MouseEvent&) override { showAll(); }
 
 private:
     void setView (double newFrom, double newSpan);
     void gather();
+    double timeAt (float x) const { return juce::jlimit (0.0, total(), from + span * x / (double) juce::jmax (1, getWidth())); }
     double total() const { return file != nullptr ? juce::jmax (0.001, file->seconds()) : 1.0; }
 
     const Analysis* file = nullptr;
@@ -60,7 +68,8 @@ private:
     double gain = 1.0, ceiling = 0.891, from = 0.0, span = 1.0, dragFrom = 0.0;
     float filePeak = 1.0f;
     bool stale = true, selected = false;
-    double selectedFrom = 0.0, selectedLength = 0.0;
+    double selectedFrom = 0.0, selectedLength = 0.0, playedAt = -1.0;
+    bool drawing = false;
     std::vector<float> fileLow, fileHigh, masterLow, masterHigh, clipTop, bandTop, wideTop;   // one per pixel across
 };
 
@@ -90,24 +99,64 @@ private:
     bool sortForwards = true, split = false;
 };
 
+/** A file, and what became of it. */
+struct Item
+{
+    juce::File file;
+    std::shared_ptr<const Analysis> analysis;
+    std::shared_ptr<const Result> result;        // null until rendered with the settings shown
+};
+
+/** The files of an album. */
+class TrackList : public juce::Component, private juce::ListBoxModel
+{
+public:
+    explicit TrackList (const std::vector<Item>&);
+    void refresh() { list.updateContent(); list.repaint(); }
+    void select (int row) { list.selectRow (row); }
+    void paint (juce::Graphics&) override;
+    void resized() override { list.setBounds (getLocalBounds().withTrimmedTop (kHead)); }
+    int wantedHeight() const { return kHead + kRow * juce::jmin (6, (int) items.size()); }
+    std::function<void (int)> onChoose;
+private:
+    static constexpr int kHead = 20, kRow = 22;
+    int getNumRows() override { return (int) items.size(); }
+    void paintListBoxItem (int row, juce::Graphics&, int width, int height, bool rowIsSelected) override;
+    void selectedRowsChanged (int row) override { if (row >= 0 && onChoose) onChoose (row); }
+    const std::vector<Item>& items;
+    juce::ListBox list { "Files", this };
+};
+
 class FileComponent : public juce::Component, public juce::FileDragAndDropTarget, private juce::Timer
 {
 public:
-    FileComponent();
+    /** `withAudio` false: nothing is sent to a device (the tests read the player themselves). */
+    explicit FileComponent (bool withAudio = true);
     ~FileComponent() override;
 
-    void open (const juce::File&);
+    void open (const juce::Array<juce::File>&);
+    void open (const juce::File& f) { open (juce::Array<juce::File> (f)); }
     void process();
     bool busy() const noexcept { return job != nullptr; }
     void poll();                                  // what the timer does: takes the work that is finished
     Settings settings() const;
     void setGain (double dB) { knobs[0].slider.setValue (dB, juce::sendNotificationSync); }
-    const Result* lastResult() const noexcept { return hasResult ? &result : nullptr; }
-    juce::File masterFile() const;
+    void setLoudness (double lufs);
+    void takeSuggestion();
+    int size() const noexcept { return (int) items.size(); }
+    const Item& item (int i) const { return items[(size_t) i]; }
+    const Result* lastResult() const noexcept { return hasResult() ? items[(size_t) current].result.get() : nullptr; }
+    double albumLoudness() const noexcept { return album; }
+    juce::File masterFile (int i = 0) const { return masterOf (items[(size_t) i].file); }
     void chooseEvent (int row) { list.choose (row); }
+    void chooseTrack (int);
+    void togglePlay();
+    void startBlindTest (bool);
+    Player& audio() noexcept { return player; }
 
     void paint (juce::Graphics&) override;
     void resized() override;
+    bool keyPressed (const juce::KeyPress&) override;
     bool isInterestedInFileDrag (const juce::StringArray&) override;
     void filesDropped (const juce::StringArray&, int, int) override;
 
@@ -119,10 +168,10 @@ private:
         std::atomic<bool> finished { false };
         bool rendering = false;
         std::string error;
-        Analysis analysis;
-        Result result;
+        std::vector<Item> items;                  // read, or to render
+        std::vector<limiter::offline::Track> tracks;
         Settings settings;
-        juce::File master, delta;
+        double album = -100.0;
     };
     struct Knob
     {
@@ -130,39 +179,65 @@ private:
         juce::Label name, hint;
     };
 
+    static juce::File masterOf (const juce::File& f) { return f.getSiblingFile (f.getFileNameWithoutExtension() + ".master.wav"); }
+    static juce::File deltaOf (const juce::File& f)  { return f.getSiblingFile (f.getFileNameWithoutExtension() + ".delta.wav"); }
+    bool hasFile() const noexcept   { return current >= 0 && current < (int) items.size(); }
+    bool hasResult() const noexcept { return hasFile() && items[(size_t) current].result != nullptr; }
     void timerCallback() override { poll(); }
     void stopJob();
     void settingsChanged();
     void showFigures();
+    void showTrack (bool keepPlace);
+    void showSuggestion();
+    void showTransport();
+    void updateLoop();
+    void answer (bool saysMaster);
+    void listen (int which);
     void choose();
+    bool startAudio();
+    void chooseAudio();
+    static juce::File audioSettings();
+    std::vector<const Analysis*> analyses() const;
 
     LimiterLook look;
     WaveView wave;
     EventList list;
+    std::vector<Item> items;
+    TrackList trackList { items };
     std::array<Knob, 4> knobs;
-    juce::Slider softness, spared, range;
-    juce::Label softnessName, releaseName, rangeUnit;
-    juce::ToggleButton midSide, rangeOn, writeDelta;
-    Choices release { { "Long", "Short", "Fitted" },
-                      { "After every peak the gain waits 20 ms, then comes back in 60 to 180 ms.",
+    juce::Slider softness, spared, range, loudness;
+    juce::Label softnessName, releaseName;
+    juce::ToggleButton midSide, rangeOn, loudnessOn, writeDelta;
+    Choices release { { "Steady", "Short", "Fitted" },
+                      { "Holds the gain for as long as the sound is held, so that it does not breathe with the beats of a chord (organ, strings, choir). The steadiest, and the least loud: on a dense passage it takes about 1 to 1.5 LU more.",
                         "After a short, isolated peak the gain comes back in a few milliseconds. A held note keeps its slow release.",
                         "After a short, isolated peak the reduction ends with the peak: the gain comes back the way it went down. A held note keeps its slow release." } };
     Choices rangeFrom { { "Raise quiet", "Both", "Lower loud" },
                         { "The loudness range is reduced by raising the quiet passages. The loud ones keep their level.",
                           "Half by raising the quiet passages, half by lowering the loud ones.",
                           "The loudness range is reduced by lowering the loud passages. The quiet ones keep their level." } };
-    juce::TextButton openButton { "Open..." }, processButton { "Process" };
+    juce::TextButton openButton { "Open..." }, audioButton { "Audio..." }, processButton { "Process" }, suggestButton { "Suggest" };
     juce::Label fileLabel, status, estimate;
     juce::Label figures[4][3];   // head, true peak, integrated, range  x  name, original, master
     double progressShown = 0.0;
     juce::ProgressBar progress { progressShown };
+
+    Player player;
+    BlindTest blind;
+    bool testing = false, audioWanted = true, audioStarted = false;
+    juce::AudioDeviceManager devices;
+    juce::TextButton playButton { "Play" }, blindButton { "Blind test" }, saysOriginal { "X is A" }, saysMaster { "X is B" }, endTest { "End" };
+    juce::ToggleButton loop, equal;
+    Choices heard { { "Original", "Master", "Delta" },
+                    { "The file as it is. Key: 1", "The rendered master. Key: 2", "Only what the limiter removed. Key: 3" } };
+    Choices heardBlind { { "A: original", "B: master", "X" },
+                         { "The file as it is. Key: 1", "The rendered master. Key: 2", "One or the other, drawn at random. Key: 3" } };
+    juce::Label score;
+
     juce::TooltipWindow tooltips { this, 600 };
     std::unique_ptr<juce::FileChooser> chooser;
-
-    juce::File file;
-    Analysis analysis;
-    Result result;
-    bool hasFile = false, hasResult = false;
+    int current = -1;
+    double album = -100.0;       // integrated loudness of all the masters together
     std::unique_ptr<Job> job;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (FileComponent)

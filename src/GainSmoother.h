@@ -91,15 +91,25 @@ private:
     and after a short, lone crest the return can be much quicker (`shortened`),
     or the reduction can simply end with the crest (`fitted`: the smoother then
     brings the gain back the way it took it down). The longer the reduction has
-    been held, the less of that: a held note still gets its slow return. */
+    been held, the less of that: a held note still gets its slow return.
+
+    A held sound asks for two more things. Two close notes, or one very low one,
+    bring their crests up to 40 ms apart: once the reduction has lasted, the wait
+    covers that. And the crests of a tempered chord rise and fall with the beats
+    between its notes, over a second or more. Following them is what gives a
+    limiter its loudness, and it is also the gain breathing with the chord:
+    `steady` gives up the first to avoid the second, and holds the gain for as
+    long as the sound is held. */
 struct ReleaseState
 {
-    enum Return { asBefore, shortened, fitted };
+    enum Return { steady, shortened, fitted };
     static constexpr float kFaint = 1.0e-3f;
     static constexpr float kHeld = 0.3f;   // of `now` reached by `slow`: about 125 ms of reduction, from where the return is the usual one
     float now = 0.0f, slow = 0.0f;
+    float sustain = 0.0f;                  // 0..1: for how long, and how steadily, crests have kept coming over the ceiling
     float fastDecay = 0.999f, quickDecay = 0.99f, slowRise = 0.0001f, slowDecay = 0.9999f;
-    int hold = 0, waiting = 0;
+    float fastStep = 0.001f, steadyStep = 0.0001f, sustainRise = 0.0001f, sustainFall = 0.9999f;
+    int hold = 0, longHold = 0, waiting = 0;
 
     void prepare (double sampleRate, double fastSeconds, double quickSeconds)
     {
@@ -107,12 +117,17 @@ struct ReleaseState
         quickDecay = (float) std::exp (-1.0 / (quickSeconds * sampleRate));
         slowRise  = (float) (1.0 - std::exp (-1.0 / (0.35 * sampleRate)));
         slowDecay = (float) std::exp (-1.0 / (1.1 * sampleRate));
+        fastStep    = (float) (1.0 / (fastSeconds * sampleRate));
+        steadyStep  = (float) (1.0 / (5.0 * sampleRate));
+        sustainRise = (float) (1.0 - std::exp (-1.0 / (0.3 * sampleRate)));
+        sustainFall = (float) std::exp (-1.0 / (0.6 * sampleRate));
         hold = (int) std::lround (0.020 * sampleRate);
+        longHold = (int) std::lround (0.040 * sampleRate);
         reset();
     }
-    void reset() noexcept { now = slow = 0.0f; waiting = 0; }
+    void reset() noexcept { now = slow = sustain = 0.0f; waiting = 0; }
     /** The reduction in place is still needed. */
-    void keep() noexcept { waiting = hold; }
+    void keep() noexcept { waiting = sustain > 0.25f ? longHold : hold; }
 
     /** `soon`: another peak above the ceiling comes within the wait. `later`: one
         comes within the look-ahead. */
@@ -123,10 +138,16 @@ struct ReleaseState
         // nothing left to protect: it ends at the fast pace, and the filter bank,
         // which runs as long as a band is lowered, can stop seconds earlier.
         slow = now > slow ? slow + (now - slow) * slowRise : slow * (now < kFaint ? fastDecay : slowDecay);
-        if (style == asBefore) { soon = later = true; }
+        sustain = later ? sustain + (1.0f - sustain) * sustainRise : sustain * sustainFall;
+        if (style == steady) soon = later = true;
         if (waiting > 0 && soon) { --waiting; return; }
         waiting = 0;
         float rate = fastDecay;
+        if (style == steady)
+        {
+            const float free = 1.0f - std::min (1.0f, 1.5f * sustain);
+            rate = 1.0f - (steadyStep + (fastStep - steadyStep) * free * free);
+        }
         if (! later && now > 0.0f)
         {
             const float held = std::min (1.0f, slow / (kHeld * now));   // 0: a lone crest, 1: a held reduction
@@ -134,7 +155,7 @@ struct ReleaseState
             slow *= held + (1.0f - held) * rate;                        // a lone crest leaves no slow return behind
         }
         now = std::max (now * rate, 0.75f * slow);
-        if (now < 1.0e-5f) now = slow = 0.0f;
+        if (now < 1.0e-5f) now = slow = sustain = 0.0f;
     }
 };
 }

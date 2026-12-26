@@ -8,11 +8,13 @@ public:
     const juce::String getApplicationVersion() override { return OREADES_VERSION; }
     bool moreThanOneInstanceAllowed() override          { return true; }
 
-    void initialise (const juce::String& commandLine) override
+    void initialise (const juce::String&) override
     {
         window = std::make_unique<Window> (getApplicationName());
-        const auto given = juce::File::getCurrentWorkingDirectory().getChildFile (commandLine.unquoted());
-        if (commandLine.isNotEmpty() && given.existsAsFile())   // a file dropped on the icon, or "open with"
+        juce::Array<juce::File> given;   // files dropped on the icon, or "open with"
+        for (const auto& a : juce::JUCEApplication::getCommandLineParameterArray())
+            if (const auto f = juce::File::getCurrentWorkingDirectory().getChildFile (a.unquoted()); f.existsAsFile()) given.add (f);
+        if (! given.isEmpty())
             if (auto* content = dynamic_cast<app::FileComponent*> (window->getContentComponent())) content->open (given);
     }
     void shutdown() override { window = nullptr; }
@@ -26,7 +28,7 @@ private:
             setUsingNativeTitleBar (true);
             setContentOwned (new app::FileComponent(), true);
             setResizable (true, true);
-            setResizeLimits (1120, 680, 4000, 3000);
+            setResizeLimits (1120, 740, 4000, 3000);
             centreWithSize (getWidth(), getHeight());
             setVisible (true);
         }

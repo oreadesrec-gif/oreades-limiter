@@ -21,6 +21,7 @@ struct WavIn
     bool isFloat = false;
     double rate = 0.0;
     uint64_t frames = 0, done = 0;
+    std::streamoff dataStart = 0;
     std::vector<unsigned char> raw;
 
     template <typename T> T read() { T v {}; file.read ((char*) &v, sizeof v); return v; }
@@ -59,6 +60,7 @@ struct WavIn
             else if (std::memcmp (id, "data", 4) == 0)
             {
                 dataSize = size == 0xffffffffu && rf64 ? longDataSize : size;
+                dataStart = (std::streamoff) start;
                 break;
             }
             file.seekg (start + (std::streamoff) (size + (size & 1)));
@@ -70,6 +72,14 @@ struct WavIn
         frames = dataSize / (uint64_t) (channels * bytes);
         raw.resize ((size_t) (kBlock * channels * bytes));
         return {};
+    }
+
+    /** The next frame read will be this one. */
+    void seek (uint64_t frame)
+    {
+        done = std::min (frame, frames);
+        file.clear();
+        file.seekg (dataStart + (std::streamoff) (done * (uint64_t) (channels * bytes)));
     }
 
     /** Up to kBlock frames; a mono file fills both channels. */

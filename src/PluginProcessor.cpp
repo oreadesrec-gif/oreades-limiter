@@ -37,7 +37,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout makeParameters()
     layout.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { "midside", 1 }, "Mid/Side", false));
     layout.add (std::make_unique<Float> (juce::ParameterID { "msbias", 1 }, "Mid/Side Protect", juce::NormalisableRange<float> (-100.0f, 100.0f, 1.0f), 0.0f, spared));
     layout.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { "return", 1 }, "Release",
-                                                              juce::StringArray { "Long", "Short", "Fitted" }, 1));
+                                                              juce::StringArray { "Steady", "Short", "Fitted" }, 1));
     layout.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { "bypass", 1 }, "Bypass", false));
     return layout;
 }

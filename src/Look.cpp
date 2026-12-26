@@ -51,7 +51,7 @@ void LimiterLook::drawLinearSlider (juce::Graphics& g, int x, int y, int w, int 
     g.setColour ((hot ? line.brighter (0.2f) : line).withMultipliedAlpha (alpha));
     g.fillRoundedRectangle ((float) x, mid - 1.5f, (float) w, 3.0f, 1.5f);
     // filled from zero: from the left, or from the middle when the setting goes both ways
-    const float zero = s.getMinimum() < 0.0 ? (float) x + (float) w * 0.5f : (float) x;
+    const float zero = s.getMinimum() < 0.0 && s.getMaximum() > 0.0 ? (float) x + (float) w * 0.5f : (float) x;
     g.setColour (music.brighter (0.25f).withMultipliedAlpha (alpha));
     g.fillRoundedRectangle (juce::jmin (zero, pos), mid - 1.5f, std::abs (pos - zero), 3.0f, 1.5f);
     g.setColour (text.withMultipliedAlpha (alpha));

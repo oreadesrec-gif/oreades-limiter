@@ -50,7 +50,7 @@ int main (int argc, char** argv)
         out.close();
     }
 
-    app::FileComponent window;
+    app::FileComponent window (false);
     const auto wait = [&] { for (int i = 0; i < 3000 && window.busy(); ++i) { juce::Thread::sleep (10); window.poll(); } };
     window.open (source);
     wait();
@@ -77,10 +77,121 @@ int main (int argc, char** argv)
         window.chooseEvent (3);   // a click in the list: the waveform goes there
         picture ("-event.png");
     }
-    window.setGain (2.0);
-    check (window.lastResult() == nullptr, "a setting moved: the results of the old settings are put away");
+    // --- listening, read as a sound card would
+    {
+        auto& player = window.audio();
+        const double rate = 48000.0;
+        const auto listen = [&] (double at, int n, double deviceRate)
+        {
+            std::array<std::vector<float>, 2> out { std::vector<float> ((size_t) n), std::vector<float> ((size_t) n) };
+            player.stop();
+            std::vector<float> a (4096), b (4096);
+            player.render (a.data(), b.data(), 4096, deviceRate);   // fades out
+            player.seek (at);
+            player.waitUntilReady (2000);
+            player.play();
+            for (int i = 0; i < n; i += 512)
+            {
+                player.render (out[0].data() + i, out[1].data() + i, std::min (512, n - i), deviceRate);
+                juce::Thread::sleep (1);
+            }
+            return out;
+        };
+        const auto read = [&] (const juce::File& f, double at, int n)
+        {
+            WavIn in;
+           #ifdef _WIN32
+            in.open (fs::path (f.getFullPathName().toWideCharPointer()));
+           #else
+            in.open (fs::path (f.getFullPathName().toStdString()));
+           #endif
+            in.seek ((uint64_t) std::llround (at * rate));
+            std::vector<float> l, a (kBlock), b (kBlock);
+            for (int got; (int) l.size() < n && (got = in.next (a.data(), b.data())) > 0;) l.insert (l.end(), a.begin(), a.begin() + got);
+            l.resize ((size_t) n);
+            return l;
+        };
+        const auto apart = [] (const std::vector<float>& a, const std::vector<float>& b, int from)
+        {
+            float worst = 0; for (size_t i = (size_t) from; i < a.size(); ++i) worst = std::max (worst, std::abs (a[i] - b[i]));
+            return worst;
+        };
+        const int n = 24000, settled = 1500;
+        const auto original = read (source, 5.0, n), master = read (window.masterFile(), 5.0, n);
+        player.setEqualLoudness (false);
+        player.setListen (app::Player::original);
+        const auto heardOriginal = listen (5.0, n, rate);
+        player.setListen (app::Player::master);
+        const auto heardMaster = listen (5.0, n, rate);
+        player.setListen (app::Player::delta);
+        const auto heardDelta = listen (5.0, n, rate);
+        check (player.hasMaster() && apart (heardOriginal[0], original, settled) == 0.0f && apart (heardMaster[0], master, settled) == 0.0f,
+               "original and master are played sample for sample, from the place asked for");
+        std::vector<float> sum ((size_t) n), gained ((size_t) n);
+        for (size_t i = 0; i < (size_t) n; ++i) { sum[i] = heardMaster[0][i] + heardDelta[0][i]; gained[i] = original[i] * std::pow (10.0f, 3.0f / 20.0f); }
+        check (apart (sum, gained, settled) < 1.0e-5f && std::abs (player.position() - 5.5) < 0.02, "the delta is what is missing from the master, and the position follows");
 
-    for (auto f : { source, window.masterFile(), window.masterFile().withFileExtension ("txt") }) f.deleteFile();
+        player.setListen (app::Player::master);
+        player.setEqualLoudness (true);
+        const auto matched = listen (5.0, n, rate);
+        const double drop = result->lufsOut - window.item (0).analysis->integrated;
+        std::vector<float> turned = master;
+        for (auto& v : turned) v *= (float) std::pow (10.0, -drop / 20.0);
+        check (drop > 1.0 && apart (matched[0], turned, settled) < 1.0e-5f, "at equal loudness the master is turned down by what it gained");
+        player.setEqualLoudness (false);
+
+        player.setLoop (5.0, 5.25);
+        const auto round = listen (5.0, n, rate);
+        float loopError = 0;
+        for (int i = 1500; i < 12000 - 300; ++i) loopError = std::max (loopError, std::abs (round[0][(size_t) (i + 12000)] - round[0][(size_t) i]));
+        check (loopError == 0.0f && player.position() >= 5.0 && player.position() <= 5.25, "a loop goes round the same quarter of a second");
+        player.setLoop (0.0, 0.0);
+
+        const auto other = listen (5.0, 22050, 44100.0);   // half a second on a device at 44.1 kHz
+        double inPower = 0, outPower = 0;
+        for (int i = 1500; i < n; ++i) inPower += master[(size_t) i] * master[(size_t) i];
+        for (int i = 1400; i < 22050; ++i) outPower += other[0][(size_t) i] * other[0][(size_t) i];
+        check (std::abs (10 * std::log10 ((outPower / 20650) / (inPower / 22500))) < 0.2 && std::abs (player.position() - 5.5) < 0.03, "a device at another rate plays at the right speed and level");
+        player.stop();
+    }
+    {
+        app::BlindTest blind;
+        blind.start();
+        int masters = 0;
+        for (int i = 0; i < 200; ++i) { masters += blind.xIsMaster(); blind.answer (blind.xIsMaster()); }
+        check (blind.correct() == 200 && blind.chance() < 1.0e-9 && masters > 60 && masters < 140, "blind test: X is drawn at random, and right answers are counted");
+        blind.start();
+        for (int i = 0; i < 10; ++i) blind.answer (i < 8 ? blind.xIsMaster() : ! blind.xIsMaster());
+        check (std::abs (blind.chance() - 56.0 / 1024.0) < 1.0e-6, "8 right out of 10: chance does as well 5.5% of the time");
+        window.startBlindTest (true);
+        picture ("-blind.png");
+        window.startBlindTest (false);
+    }
+
+    window.setGain (2.0);
+    check (window.lastResult() == nullptr && ! window.audio().hasMaster(), "a setting moved: the results of the old settings are put away");
+
+    // --- an album: two files, one loudness
+    const auto second = dir.getChildFile ("oreades-app-test 2.wav");
+    source.copyFileTo (second);
+    window.open ({ source, second, window.masterFile() });
+    wait();
+    check (window.size() == 2 && window.item (0).file == source, "a folder with its own masters: the two files are read, not the master");
+    window.takeSuggestion();
+    check (window.settings().gain >= 0.0 && window.settings().ceiling <= -1.0, "the suggestion sets the gain and the ceiling");
+    window.setLoudness (-17.0);
+    window.process();
+    wait();
+    check (window.lastResult() != nullptr && std::abs (window.albumLoudness() + 17.0) < 0.15, "the album is brought to the loudness wanted");
+    check (window.masterFile (0).existsAsFile() && window.masterFile (1).existsAsFile(), "each file has its master");
+    window.chooseTrack (1);
+    check (window.audio().hasMaster(), "choosing a track brings its master to the player");
+    picture ("-album.png");
+
+    for (int i = 0; i < 2; ++i) window.masterFile (i).withFileExtension ("txt").deleteFile();
+    const auto m0 = window.masterFile (0), m1 = window.masterFile (1);
+    window.audio().setSources ({}, false);
+    for (auto f : { source, second, m0, m1 }) f.deleteFile();
     std::printf ("\n%s\n", failures ? "FAILED" : "All good");
     return failures ? 1 : 0;
 }

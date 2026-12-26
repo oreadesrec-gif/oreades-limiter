@@ -48,7 +48,7 @@ static double around (std::vector<double>& p, int bin, bool erase)
 static double dB (double r) { return 10 * std::log10 (std::max (r, 1e-20)); }
 
 struct Tone { double hz, amp; };
-static int returnStyle = ReleaseState::shortened;   // first argument: 0 as before, 1 shortened, 2 fitted
+static int returnStyle = ReleaseState::shortened;   // first argument: 0 steady, 1 shortened, 2 fitted
 static std::vector<double> render (double sr, const std::vector<Tone>& tones, float sel, float clip = 1.0f, float soft = 0.0f, bool anyLength = true)
 {
     Engine e; e.prepare (sr, 1024);

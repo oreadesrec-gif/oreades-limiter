@@ -119,11 +119,44 @@ void WaveView::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheel
     setView (at - (at - from) * clamped / span - (double) wheel.deltaX * span * 0.5, clamped);
 }
 
-void WaveView::mouseDown (const juce::MouseEvent&) { dragFrom = from; }
+void WaveView::mouseDown (const juce::MouseEvent& e)
+{
+    dragFrom = from;
+    drawing = file != nullptr && e.mods.isShiftDown();
+    if (drawing) { selected = true; selectedFrom = timeAt (e.position.x); selectedLength = 0.0; repaint(); }
+}
+
+void WaveView::mouseUp (const juce::MouseEvent& e)
+{
+    if (file == nullptr) return;
+    if (drawing)
+    {
+        drawing = false;
+        if (selectedLength < 0.05) selected = false;
+        repaint();
+        if (onSelect) onSelect();
+    }
+    else if (! e.mouseWasDraggedSinceMouseDown() && e.getNumberOfClicks() == 1 && onPlace) onPlace (timeAt (e.position.x));
+}
+
+void WaveView::setPlace (double seconds)
+{
+    if (std::abs (seconds - playedAt) < 1.0e-9) return;
+    playedAt = seconds;
+    repaint();
+}
 
 void WaveView::mouseDrag (const juce::MouseEvent& e)
 {
     if (file == nullptr || getWidth() <= 0) return;
+    if (drawing)
+    {
+        const double a = timeAt ((float) e.getMouseDownX()), b = timeAt (e.position.x);
+        selectedFrom = juce::jmin (a, b);
+        selectedLength = std::abs (b - a);
+        repaint();
+        return;
+    }
     setView (dragFrom - span * e.getDistanceFromDragStartX() / (double) getWidth(), span);
 }
 
@@ -236,6 +269,12 @@ void WaveView::paint (juce::Graphics& g)
         const float x0 = (float) ((selectedFrom - from) / span * w), x1 = (float) ((selectedFrom + selectedLength - from) / span * w);
         g.setColour (ui::text.withAlpha (0.10f));
         g.fillRect (x0 - 2.0f, 0.0f, juce::jmax (4.0f, x1 - x0 + 4.0f), waveHeight + lane);
+    }
+
+    if (playedAt >= from && playedAt <= from + span)
+    {
+        g.setColour (ui::text);
+        g.fillRect ((float) ((playedAt - from) / span * w) - 0.5f, 0.0f, 1.5f, waveHeight + lane);
     }
 
     // time
@@ -362,20 +401,80 @@ void EventList::paintCell (juce::Graphics& g, int row, int column, int width, in
 }
 
 //==============================================================================
-FileComponent::FileComponent()
+namespace
+{
+// Where the figures of the track list start, from the right.
+constexpr int kColumns[] { 330, 248, 166, 84 };
+const char* const kColumnNames[] { "Original", "Master", "True peak", "Range" };
+}
+
+TrackList::TrackList (const std::vector<Item>& all) : items (all)
+{
+    list.setRowHeight (kRow);
+    list.setColour (juce::ListBox::backgroundColourId, field);
+    list.setColour (juce::ListBox::outlineColourId, juce::Colours::transparentBlack);
+    addAndMakeVisible (list);
+}
+
+void TrackList::paint (juce::Graphics& g)
+{
+    g.setColour (dim);
+    g.setFont (font (11.5f));
+    g.drawText ("Track", 6, 0, 200, kHead, juce::Justification::centredLeft);
+    for (int c = 0; c < 4; ++c) g.drawText (kColumnNames[c], getWidth() - kColumns[c], 0, 74, kHead, juce::Justification::centredRight);
+}
+
+void TrackList::paintListBoxItem (int row, juce::Graphics& g, int width, int height, bool rowIsSelected)
+{
+    if (row < 0 || row >= (int) items.size()) return;
+    const auto& it = items[(size_t) row];
+    if (rowIsSelected) g.fillAll (line.brighter (0.15f));
+    g.setColour (text);
+    g.setFont (font (12.5f, 500));
+    g.drawText (juce::String (row + 1) + "   " + it.file.getFileNameWithoutExtension(), 6, 0, width - kColumns[0] - 6, height, juce::Justification::centredLeft);
+    const juce::String none = utf8 ("\xe2\x80\x93");
+    const juce::String values[] { it.analysis != nullptr ? dbText (it.analysis->integrated) + " LUFS" : none,
+                                  it.result != nullptr ? dbText (it.result->lufsOut) + " LUFS" : none,
+                                  it.result != nullptr ? dbText (it.result->peakOut) + " dBTP" : none,
+                                  it.result != nullptr ? dbText (it.result->rangeOut) + " LU" : it.analysis != nullptr ? dbText (it.analysis->range) + " LU" : none };
+    for (int c = 0; c < 4; ++c)
+    {
+        g.setColour (c == 1 ? text : dim);
+        g.setFont (font (12.5f, c == 1 ? 500 : 400));
+        g.drawText (values[c], width - kColumns[c], 0, 74, height, juce::Justification::centredRight);
+    }
+}
+
+//==============================================================================
+FileComponent::FileComponent (bool withAudio) : audioWanted (withAudio)
 {
     setLookAndFeel (&look);
+    setWantsKeyboardFocus (true);
     addAndMakeVisible (wave);
     addAndMakeVisible (list);
-    list.onChoose = [this] (const Event& e) { wave.showEvent (e); };
+    addChildComponent (trackList);
+    trackList.onChoose = [this] (int row) { chooseTrack (row); };
+    list.onChoose = [this] (const Event& e)   // the waveform goes there, and so does the playback
+    {
+        wave.showEvent (e);
+        updateLoop();
+        player.seek (juce::jmax (0.0, e.start - 0.5));
+    };
+    wave.onPlace = [this] (double t) { player.seek (t); };
+    wave.onSelect = [this]
+    {
+        loop.setToggleState (wave.selectionLength() > 0.0, juce::dontSendNotification);
+        updateLoop();
+        if (wave.selectionLength() > 0.0) player.seek (wave.selectionFrom());
+    };
 
     const char* names[] { "Gain", "Clip", "Ceiling", "Selectivity" };
     const char* hints[] { "Drive into the ceiling", "Short peaks only", "Maximum true peak", "Wideband to targeted" };
-    const char* tips[] { "Gain applied before the limiter.",
+    const char* tips[] { "Gain applied before the limiter, the same for every file.",
                          "Clips the top of short peaks before the limiter, by this depth at most and never below the ceiling. A peak that lasts (a held low note, a voice) is left to the limiter: clipping it would chop whatever sits on it. At 0 dB nothing is clipped.",
                          "The true peak the master never passes. Drawn as two lines on the waveform: what stands over them is what the limiter will work on.",
                          "0%: a wideband limiter. 100%: the bands that make a peak take all the reduction they can, 6 dB at most each." };
-    const double ranges[][4] { { 0.0, 18.0, 0.1, 0.0 }, { 0.0, 6.0, 0.1, 0.0 }, { -6.0, 0.0, 0.1, -1.0 }, { 0.0, 100.0, 1.0, 60.0 } };
+    const double ranges[][4] { { -12.0, 18.0, 0.1, 0.0 }, { 0.0, 6.0, 0.1, 0.0 }, { -6.0, 0.0, 0.1, -1.0 }, { 0.0, 100.0, 1.0, 60.0 } };
     for (size_t i = 0; i < knobs.size(); ++i)
     {
         auto& k = knobs[i];
@@ -425,6 +524,11 @@ FileComponent::FileComponent()
           [] (double v) { return std::abs (v) < 0.5 ? juce::String ("Neutral") : juce::String (v > 0.0 ? "Side " : "Mid ") + juce::String (juce::roundToInt (std::abs (v))) + "%"; });
     fine (range, 6.0, 30.0, 20.0, 52, "The loudness range (EBU Tech 3342) the master must stay within. The whole file is read first, then a slow gain ride is applied before the limiter, and the result is measured.",
           [] (double v) { return juce::String (juce::roundToInt (v)) + " LU"; });
+    fine (loudness, -30.0, -8.0, -16.0, 66, "The integrated loudness wanted, all the files taken together. The one gain that gives it is found by rendering and measuring; the levels between the tracks stay as they are.",
+          [] (double v) { return juce::String (v, 1) + " LUFS"; });
+    loudness.setRange (-30.0, -8.0, 0.5);
+    loudness.valueFromTextFunction = [] (const juce::String& t) { return -std::abs (t.replaceCharacter (',', '.').retainCharacters ("0123456789.-").getDoubleValue()); };
+    loudness.updateText();
 
     for (auto* l : { &softnessName, &releaseName })
     {
@@ -446,9 +550,11 @@ FileComponent::FileComponent()
     midSide.setTooltip ("The mid and the side of each band each lose their own share of a peak, instead of going down together. A peak made by the mid leaves the side untouched. No effect at 0% selectivity.");
     rangeOn.setButtonText ("Loudness range");
     rangeOn.setTooltip ("Brings the loudness range of the master within the value next to it.");
+    loudnessOn.setButtonText ("Loudness");
+    loudnessOn.setTooltip ("Finds the gain that gives the loudness next to it, instead of taking the Gain knob. One gain for all the files.");
     writeDelta.setButtonText ("Delta file");
     writeDelta.setTooltip ("Also writes what the limiter removed, as a file next to the master: master + delta = the file with its gain.");
-    for (auto* b : { &midSide, &rangeOn, &writeDelta })
+    for (auto* b : { &midSide, &rangeOn, &loudnessOn, &writeDelta })
     {
         b->onClick = [this] { settingsChanged(); };
         addAndMakeVisible (b);
@@ -456,11 +562,23 @@ FileComponent::FileComponent()
 
     openButton.onClick = [this] { choose(); };
     processButton.onClick = [this] { process(); };
-    processButton.setTooltip ("Renders the master next to the file, with a report of what the limiter did.");
-    for (auto* b : { &openButton, &processButton })
+    suggestButton.onClick = [this] { takeSuggestion(); };
+    audioButton.onClick = [this] { chooseAudio(); };
+    playButton.onClick = [this] { togglePlay(); };
+    blindButton.onClick = [this] { startBlindTest (true); };
+    endTest.onClick = [this] { startBlindTest (false); };
+    saysOriginal.onClick = [this] { answer (false); };
+    saysMaster.onClick = [this] { answer (true); };
+    openButton.setTooltip ("One WAV file, or several for an album.");
+    audioButton.setTooltip ("The audio output used for listening.");
+    suggestButton.setTooltip ("Sets the gain and the ceiling to a place to start from: the most gain at which no peak is more than 3 dB over the ceiling, and the file is over it for less than half a percent of its length. The ceiling is -1 dBTP, or -2 when the master would be louder than -14 LUFS.");
+    blindButton.setTooltip ("X is the original or the master, drawn at random. Say which, as many times as you like: the score tells whether the difference can be heard.");
+    processButton.setTooltip ("Renders the master next to each file, with a report of what the limiter did.");
+    for (auto* b : { &openButton, &audioButton, &processButton, &suggestButton, &playButton, &blindButton, &saysOriginal, &saysMaster, &endTest })
     {
         b->setColour (juce::TextButton::buttonColourId, line);
         b->setColour (juce::TextButton::textColourOffId, text);
+        b->setWantsKeyboardFocus (false);
         addAndMakeVisible (b);
     }
     processButton.setColour (juce::TextButton::buttonColourId, wide);
@@ -486,6 +604,20 @@ FileComponent::FileComponent()
     figures[0][1].setText ("Original", juce::dontSendNotification);
     figures[0][2].setText ("Master", juce::dontSendNotification);
 
+    loop.setButtonText ("Loop");
+    loop.setTooltip ("Goes round the place chosen in the list, or a stretch drawn on the waveform with shift held.");
+    loop.onClick = [this] { updateLoop(); };
+    equal.setButtonText ("Equal loudness");
+    equal.setTooltip ("Original and master at the same integrated loudness, to compare without being fooled by level: the louder of the two is turned down.");
+    equal.setToggleState (true, juce::dontSendNotification);
+    equal.onClick = [this] { player.setEqualLoudness (equal.getToggleState()); };
+    for (auto* b : { &loop, &equal }) { b->setWantsKeyboardFocus (false); addAndMakeVisible (b); }
+    heard.onChange = [this] { listen (heard.index()); };
+    heardBlind.onChange = [this] { listen (heardBlind.index()); };
+    addAndMakeVisible (heard);
+    addAndMakeVisible (heardBlind);
+    plain (score, 12.5f, 500, text, juce::Justification::centredLeft);
+
     progress.setColour (juce::ProgressBar::backgroundColourId, field);
     progress.setColour (juce::ProgressBar::foregroundColourId, music);
     progress.setPercentageDisplay (false);
@@ -493,16 +625,20 @@ FileComponent::FileComponent()
 
     fileLabel.setText ("No file", juce::dontSendNotification);
     settingsChanged();
-    setSize (1280, 800);
+    showTransport();
+    setSize (1280, 860);
     startTimerHz (30);
 }
 
 FileComponent::~FileComponent()
 {
     stopTimer();
+    devices.removeAudioCallback (&player);
+    devices.closeAudioDevice();
+    player.setSources ({}, false);
     stopJob();
     for (auto& k : knobs) k.slider.setLookAndFeel (nullptr);
-    for (auto* s : { &softness, &spared, &range }) s->setLookAndFeel (nullptr);
+    for (auto* s : { &softness, &spared, &range, &loudness }) s->setLookAndFeel (nullptr);
     setLookAndFeel (nullptr);
 }
 
@@ -527,11 +663,41 @@ Settings FileComponent::settings() const
     s.midSide = midSide.getToggleState();
     s.protect = spared.getValue();
     s.range = rangeOn.getToggleState() ? range.getValue() : 0.0;
+    s.loudness = loudnessOn.getToggleState() ? loudness.getValue() : 0.0;
     s.rangeFromQuiet = rangeFrom.index() == 0 ? 1.0 : rangeFrom.index() == 1 ? 0.5 : 0.0;
     return s;
 }
 
-juce::File FileComponent::masterFile() const { return file.getSiblingFile (file.getFileNameWithoutExtension() + ".master.wav"); }
+std::vector<const Analysis*> FileComponent::analyses() const
+{
+    std::vector<const Analysis*> all;
+    for (const auto& it : items) if (it.analysis != nullptr) all.push_back (it.analysis.get());
+    return all;
+}
+
+void FileComponent::setLoudness (double lufs)
+{
+    loudnessOn.setToggleState (lufs < 0.0, juce::dontSendNotification);
+    if (lufs < 0.0) loudness.setValue (lufs, juce::dontSendNotification);
+    settingsChanged();
+}
+
+void FileComponent::takeSuggestion()
+{
+    if (items.empty() || busy()) return;
+    const auto s = offline::suggest (analyses());
+    loudnessOn.setToggleState (false, juce::dontSendNotification);
+    knobs[0].slider.setValue (s.gain, juce::dontSendNotification);
+    knobs[2].slider.setValue (s.ceiling, juce::dontSendNotification);
+    settingsChanged();
+}
+
+void FileComponent::showSuggestion()
+{
+    const auto s = offline::suggest (analyses());
+    status.setText ("Suggested: " + juce::String (s.gain, 1) + " dB of gain into " + juce::String (s.ceiling, 1) + " dBTP, for about " + juce::String (s.loudness, 1)
+                    + (items.size() > 1 ? " LUFS over the album" : " LUFS") + ". Press Suggest to take it.", juce::dontSendNotification);
+}
 
 /** A setting moved: what was rendered is no longer the answer, but what the
     file holds says at once how much the limiter will have to do. */
@@ -543,12 +709,19 @@ void FileComponent::settingsChanged()
     range.setEnabled (rangeOn.getToggleState());
     rangeFrom.setEnabled (rangeOn.getToggleState());
     rangeFrom.setAlpha (rangeOn.getToggleState() ? 1.0f : 0.4f);
+    loudness.setEnabled (loudnessOn.getToggleState());
+    knobs[0].slider.setEnabled (! loudnessOn.getToggleState());
+    knobs[0].slider.setAlpha (loudnessOn.getToggleState() ? 0.45f : 1.0f);
+    knobs[0].hint.setText (loudnessOn.getToggleState() ? "Found from the loudness" : "Drive into the ceiling", juce::dontSendNotification);
     wave.setLevels (s.gain, s.ceiling);
-    if (hasResult && job == nullptr)
+    bool had = false;
+    if (job == nullptr)
+        for (auto& it : items) { had |= it.result != nullptr; it.result = nullptr; }
+    if (had)
     {
-        hasResult = false;
-        wave.setResult (nullptr);
-        list.setEvents ({}, false);
+        album = -100.0;
+        if (testing) startBlindTest (false);
+        showTrack (true);
         status.setText ("Settings changed: press Process to render again.", juce::dontSendNotification);
     }
     showFigures();
@@ -556,98 +729,341 @@ void FileComponent::settingsChanged()
 
 void FileComponent::showFigures()
 {
+    const auto* a = hasFile() ? items[(size_t) current].analysis.get() : nullptr;
+    const auto* r = lastResult();
     const auto put = [] (juce::Label& l, double v, const char* unit, int decimals = 1)
     {
         l.setText (v <= -99.0 ? utf8 ("\xe2\x80\x93") : dbText (v, decimals) + " " + unit, juce::dontSendNotification);
     };
-    put (figures[1][1], hasFile ? analysis.truePeak : -100.0, "dBTP", 2);
-    put (figures[2][1], hasFile ? analysis.integrated : -100.0, "LUFS");
-    put (figures[3][1], hasFile ? analysis.range : -100.0, "LU");
-    put (figures[1][2], hasResult ? result.peakOut : -100.0, "dBTP", 2);
-    put (figures[2][2], hasResult ? result.lufsOut : -100.0, "LUFS");
-    put (figures[3][2], hasResult ? result.rangeOut : -100.0, "LU");
+    put (figures[1][1], a != nullptr ? a->truePeak : -100.0, "dBTP", 2);
+    put (figures[2][1], a != nullptr ? a->integrated : -100.0, "LUFS");
+    put (figures[3][1], a != nullptr ? a->range : -100.0, "LU");
+    put (figures[1][2], r != nullptr ? r->peakOut : -100.0, "dBTP", 2);
+    put (figures[2][2], r != nullptr ? r->lufsOut : -100.0, "LUFS");
+    put (figures[3][2], r != nullptr ? r->rangeOut : -100.0, "LU");
 
     juce::String text;
-    if (hasFile && hasResult)
+    if (r != nullptr)
     {
-        text << list.size() << (list.size() == 1 ? " place" : " places") << " where the limiter worked, " << duration (result.active) << " in all. "
-             << juce::String (result.changed * 100.0, result.changed < 0.01 ? 3 : 1) << "% of the samples changed.";
-        if (result.lufsOut > -70.0 && result.lufsDriven > -70.0) text << " Loudness taken: " << juce::String (result.lufsDriven - result.lufsOut, 2) << " LU.";
-        if (! result.ride.gain.empty()) text << " Gain ride: up " << juce::String (result.ride.up, 1) << " dB, down " << juce::String (-result.ride.down, 1) << " dB at most.";
+        text << list.size() << (list.size() == 1 ? " place" : " places") << " where the limiter worked, " << duration (r->active) << " in all. "
+             << juce::String (r->changed * 100.0, r->changed < 0.01 ? 3 : 1) << "% of the samples changed.";
+        if (r->lufsOut > -70.0 && r->lufsDriven > -70.0) text << " Loudness taken: " << juce::String (r->lufsDriven - r->lufsOut, 2) << " LU.";
+        if (! r->ride.gain.empty()) text << " Gain ride: up " << juce::String (r->ride.up, 1) << " dB, down " << juce::String (-r->ride.down, 1) << " dB at most.";
     }
-    else if (hasFile)
+    else if (a != nullptr && ! loudnessOn.getToggleState())
     {
         const auto s = settings();
-        const auto e = offline::estimate (analysis, s.gain, s.ceiling);
-        if (e.peaks == 0) text = "At this gain nothing passes the ceiling: the master would be the file, bit for bit.";
+        const auto e = offline::estimate (*a, s.gain, s.ceiling);
+        if (e.peaks == 0) text = "At this gain nothing passes the ceiling: the master would be the file" + juce::String (std::abs (s.gain) > 0.05 ? " with its gain" : ", bit for bit") + ".";
         else text << "At this gain: " << e.peaks << (e.peaks == 1 ? " peak" : " peaks") << " over the ceiling, " << duration (e.seconds) << " in all, the longest "
                   << duration (e.longest) << ", the highest " << juce::String (e.highest, 1) << " dB over.";
     }
+    else if (a != nullptr) text = "The gain will be found when you press Process.";
+    if (items.size() > 1)
+    {
+        std::vector<const std::vector<double>*> blocks;
+        for (const auto* f : analyses()) blocks.push_back (&f->blocks);
+        text << "\nAlbum: " << juce::String (offline::integratedOf (blocks), 1) << " LUFS";
+        if (album > -99.0) text << ", mastered " << juce::String (album, 1) << " LUFS";
+        text << ".";
+    }
     estimate.setText (text, juce::dontSendNotification);
-    processButton.setEnabled (hasFile && job == nullptr);
+    const bool ready = ! items.empty() && job == nullptr;
+    processButton.setEnabled (ready);
+    suggestButton.setEnabled (ready);
 }
 
+/** The waveform, the list and the player on the track chosen. */
+void FileComponent::showTrack (bool keepPlace)
+{
+    const bool wasPlaying = player.isPlaying();
+    const auto* a = hasFile() ? items[(size_t) current].analysis.get() : nullptr;
+    const auto* r = lastResult();
+    if (! keepPlace) wave.setFile (a);
+    wave.setResult (r);
+    list.setEvents (r != nullptr ? r->events : std::vector<Event>(), midSide.getToggleState());
+
+    Player::Sources s;
+    if (a != nullptr)
+    {
+        const auto& it = items[(size_t) current];
+        s.original = toPath (it.file);
+        s.originalLoudness = a->integrated;
+        if (r != nullptr)
+        {
+            s.master = toPath (masterOf (it.file));
+            s.gainDb = settings().gain;
+            s.ride = r->ride;
+            s.masterLoudness = r->lufsOut;
+        }
+        fileLabel.setText (it.file.getFileName() + "     " + juce::String (a->rate / 1000.0, 1) + " kHz, " + juce::String (a->bits) + "-bit" + (a->isFloat ? " float, " : ", ")
+                           + (a->channels == 1 ? "mono, " : "stereo, ") + juce::String (offline::length (a->seconds())), juce::dontSendNotification);
+    }
+    player.setSources (s, keepPlace);
+    updateLoop();
+    if (! player.hasMaster()) { heard.setIndex (0); player.setListen (Player::original); }
+    if (wasPlaying && keepPlace) player.play();
+    showTransport();
+    trackList.refresh();
+}
+
+void FileComponent::chooseTrack (int i)
+{
+    if (i < 0 || i >= (int) items.size() || i == current) return;
+    if (testing) startBlindTest (false);
+    current = i;
+    trackList.select (i);
+    const int which = heard.index();
+    showTrack (false);
+    if (player.hasMaster()) { heard.setIndex (which); player.setListen (which); }
+    showFigures();
+}
+
+//==============================================================================
+void FileComponent::showTransport()
+{
+    const bool can = player.isOpen(), both = player.hasMaster();
+    playButton.setButtonText (player.isPlaying() ? "Stop" : "Play");
+    playButton.setEnabled (can);
+    heard.setVisible (! testing);
+    equal.setVisible (! testing);
+    blindButton.setVisible (! testing);
+    heard.setEnabled (both);
+    heard.setAlpha (both ? 1.0f : 0.4f);
+    blindButton.setEnabled (both);
+    for (auto* c : std::initializer_list<juce::Component*> { &heardBlind, &saysOriginal, &saysMaster, &endTest, &score }) c->setVisible (testing);
+    if (testing) score.setText (juce::String (blind.correct()) + " / " + juce::String (blind.count()), juce::dontSendNotification);
+}
+
+void FileComponent::listen (int which)
+{
+    if (testing) player.setListen (which == 0 ? Player::original : which == 1 ? Player::master : blind.xIsMaster() ? Player::master : Player::original);
+    else player.setListen (player.hasMaster() ? which : (int) Player::original);
+}
+
+/** What the loop goes round: the stretch chosen, with a little before and after if it is short. */
+void FileComponent::updateLoop()
+{
+    const double length = wave.selectionLength(), from = wave.selectionFrom();
+    if (! loop.getToggleState() || length <= 0.0) { player.setLoop (0.0, 0.0); return; }
+    const double extra = juce::jmax (0.0, 1.0 - 0.5 * length);   // two seconds at least
+    player.setLoop (juce::jmax (0.0, from - extra), from + length + extra);
+}
+
+void FileComponent::togglePlay()
+{
+    if (! player.isOpen()) return;
+    if (player.isPlaying()) player.stop();
+    else if (! audioWanted || startAudio()) player.play();
+    showTransport();
+}
+
+void FileComponent::startBlindTest (bool on)
+{
+    if (on && ! player.hasMaster()) return;
+    if (! on && testing && blind.count() > 0)
+    {
+        const int percent = juce::roundToInt (100.0 * blind.chance());
+        status.setText ("Blind test: " + juce::String (blind.correct()) + " right out of " + juce::String (blind.count()) + ". Guessing does as well "
+                        + (percent < 1 ? "less than 1" : juce::String (percent)) + "% of the time"
+                        + (blind.chance() <= 0.05 ? ": the difference is heard." : ": no proof that the difference is heard."), juce::dontSendNotification);
+    }
+    testing = on;
+    if (on)
+    {
+        blind.start();
+        player.setEqualLoudness (true);   // else the louder one gives itself away
+        heardBlind.setIndex (2);
+        listen (2);
+        status.setText ("Listen to A, B and X, then say which one X is. Ten answers or more make a result.", juce::dontSendNotification);
+    }
+    else
+    {
+        player.setEqualLoudness (equal.getToggleState());
+        listen (heard.index());
+    }
+    showTransport();
+}
+
+void FileComponent::answer (bool saysItIsTheMaster)
+{
+    const bool was = blind.xIsMaster(), ok = blind.answer (saysItIsTheMaster);
+    status.setText (juce::String (ok ? "Right: it was " : "Wrong: it was ") + (was ? "B, the master" : "A, the original") + ". A new X has been drawn.", juce::dontSendNotification);
+    heardBlind.setIndex (2);
+    listen (2);
+    showTransport();
+}
+
+juce::File FileComponent::audioSettings()
+{
+    return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory).getChildFile ("Oreades").getChildFile ("File Limiter audio.xml");
+}
+
+/** Opens the audio output, the one chosen last time if there was one, at the rate of the file if it can. */
+bool FileComponent::startAudio()
+{
+    if (! audioStarted)
+    {
+        const auto saved = juce::parseXML (audioSettings());
+        const auto error = devices.initialise (0, 2, saved.get(), true);
+        if (error.isNotEmpty() || devices.getCurrentAudioDevice() == nullptr)
+        {
+            status.setText ("No audio output: " + (error.isNotEmpty() ? error : juce::String ("none was found")) + ". Press Audio to choose one.", juce::dontSendNotification);
+            return false;
+        }
+        devices.addAudioCallback (&player);
+        audioStarted = true;
+    }
+    if (auto* device = devices.getCurrentAudioDevice(); device != nullptr && std::abs (device->getCurrentSampleRate() - player.rate()) > 0.5
+        && device->getAvailableSampleRates().contains (player.rate()))
+    {
+        auto setup = devices.getAudioDeviceSetup();
+        setup.sampleRate = player.rate();
+        devices.setAudioDeviceSetup (setup, true);
+    }
+    return devices.getCurrentAudioDevice() != nullptr;
+}
+
+void FileComponent::chooseAudio()
+{
+    if (! audioWanted) return;
+    if (! audioStarted) { const auto saved = juce::parseXML (audioSettings()); devices.initialise (0, 2, saved.get(), true); devices.addAudioCallback (&player); audioStarted = true; }
+    struct Panel : juce::AudioDeviceSelectorComponent
+    {
+        Panel (juce::AudioDeviceManager& m) : AudioDeviceSelectorComponent (m, 0, 0, 2, 2, false, false, true, false), manager (m) { setSize (460, 320); }
+        ~Panel() override
+        {
+            if (const auto xml = manager.createStateXml())
+            {
+                audioSettings().getParentDirectory().createDirectory();
+                xml->writeTo (audioSettings());
+            }
+        }
+        juce::AudioDeviceManager& manager;
+    };
+    juce::CallOutBox::launchAsynchronously (std::make_unique<Panel> (devices), audioButton.getScreenBounds(), nullptr);
+}
+
+bool FileComponent::keyPressed (const juce::KeyPress& k)
+{
+    if (k == juce::KeyPress::spaceKey) { togglePlay(); return true; }
+    const int which = k.getTextCharacter() - '1';
+    if (which < 0 || which > 2 || ! player.hasMaster()) return false;
+    (testing ? heardBlind : heard).setIndex (which);
+    listen (which);
+    return true;
+}
+
+//==============================================================================
 void FileComponent::choose()
 {
-    chooser = std::make_unique<juce::FileChooser> ("Open a WAV file", file.existsAsFile() ? file.getParentDirectory() : juce::File(), "*.wav");
-    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-                          [this] (const juce::FileChooser& c) { if (c.getResult().existsAsFile()) open (c.getResult()); });
+    chooser = std::make_unique<juce::FileChooser> ("Open WAV files", hasFile() ? items[(size_t) current].file.getParentDirectory() : juce::File(), "*.wav");
+    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::canSelectMultipleItems,
+                          [this] (const juce::FileChooser& c) { if (! c.getResults().isEmpty()) open (c.getResults()); });
 }
 
-bool FileComponent::isInterestedInFileDrag (const juce::StringArray& files) { return files.size() == 1 && files[0].endsWithIgnoreCase (".wav"); }
-void FileComponent::filesDropped (const juce::StringArray& files, int, int) { if (files.size() > 0) open (juce::File (files[0])); }
-
-void FileComponent::open (const juce::File& f)
+bool FileComponent::isInterestedInFileDrag (const juce::StringArray& files)
 {
+    for (const auto& f : files) if (f.endsWithIgnoreCase (".wav")) return true;
+    return false;
+}
+
+void FileComponent::filesDropped (const juce::StringArray& files, int, int)
+{
+    juce::Array<juce::File> wavs;
+    for (const auto& f : files) if (f.endsWithIgnoreCase (".wav")) wavs.add (juce::File (f));
+    if (! wavs.isEmpty()) open (wavs);
+}
+
+/** Several files are an album, in the order of their names. */
+void FileComponent::open (const juce::Array<juce::File>& given)
+{
+    if (testing) startBlindTest (false);
     stopJob();
-    file = f;
-    hasFile = hasResult = false;
+    player.setSources ({}, false);
+    items.clear();
+    current = -1;
+    album = -100.0;
     wave.setResult (nullptr);
     wave.setFile (nullptr);
     list.setEvents ({}, false);
-    fileLabel.setText (f.getFileName(), juce::dontSendNotification);
-    status.setText ("Reading the file...", juce::dontSendNotification);
-    showFigures();
+
+    juce::Array<juce::File> files;   // without the results of the others, when a whole folder is dropped
+    for (const auto& f : given)
+    {
+        bool made = false;
+        for (const auto& g : given) made |= f == masterOf (g) || f == deltaOf (g);
+        if (! made) files.add (f);
+    }
+    struct ByName { static int compareElements (const juce::File& a, const juce::File& b) { return a.getFileNameWithoutExtension().compareNatural (b.getFileNameWithoutExtension()); } } byName;
+    files.sort (byName);
+    fileLabel.setText (files.size() == 1 ? files[0].getFileName() : juce::String (files.size()) + " files", juce::dontSendNotification);
+    status.setText (files.size() == 1 ? "Reading the file..." : "Reading the files...", juce::dontSendNotification);
 
     job = std::make_unique<Job>();
+    for (const auto& f : files) job->items.push_back ({ f, nullptr, nullptr });
     progress.setVisible (true);
-    job->thread = std::thread ([j = job.get(), path = toPath (f)]
+    showTransport();
+    showFigures();
+    resized();
+    job->thread = std::thread ([j = job.get()]
     {
-        j->error = offline::analyse (path, j->analysis, &j->progress);
+        for (auto& it : j->items)
+        {
+            auto a = std::make_shared<Analysis>();
+            const auto error = offline::analyse (toPath (it.file), *a, &j->progress);
+            if (j->progress.cancel) break;
+            if (error.empty()) it.analysis = std::move (a);
+            else j->error += (j->error.empty() ? "" : "; ") + it.file.getFileName().toStdString() + ": " + error;
+        }
         j->finished = true;
     });
 }
 
 void FileComponent::process()
 {
-    if (! hasFile || job != nullptr) return;
-    hasResult = false;
-    wave.setResult (nullptr);
-    list.setEvents ({}, false);
-    status.setText ("Processing...", juce::dontSendNotification);
+    if (items.empty() || job != nullptr) return;
+    if (testing) startBlindTest (false);
+    for (auto& it : items) it.result = nullptr;
+    album = -100.0;
+    showTrack (true);       // lets go of the masters: they are about to be written again
+    status.setText (loudnessOn.getToggleState() ? "Looking for the gain, by rendering and measuring..." : "Processing...", juce::dontSendNotification);
 
     job = std::make_unique<Job>();
     job->rendering = true;
     job->settings = settings();
-    job->analysis = analysis;
-    job->master = masterFile();
-    if (writeDelta.getToggleState()) job->delta = file.getSiblingFile (file.getFileNameWithoutExtension() + ".delta.wav");
+    job->items = items;
+    for (const auto& it : items)
+    {
+        offline::Track t;
+        t.input = toPath (it.file);
+        t.master = toPath (masterOf (it.file));
+        if (writeDelta.getToggleState()) t.delta = toPath (deltaOf (it.file));
+        t.file = it.analysis.get();
+        job->tracks.push_back (std::move (t));
+    }
     progress.setVisible (true);
     showFigures();
-    job->thread = std::thread ([j = job.get(), input = toPath (file), name = file.getFileName().toStdString()]
+    job->thread = std::thread ([j = job.get()]
     {
-        const auto delta = j->delta == juce::File() ? offline::fs::path() : toPath (j->delta);
-        j->error = offline::process (input, toPath (j->master), delta, j->settings, j->analysis, j->result, &j->progress);
-        if (j->error.empty())   // the report, next to the master: what was done, and with which settings
-            j->master.withFileExtension ("txt").replaceWithText (juce::String::fromUTF8 (
-                offline::describe (name, j->master.getFileName().toStdString(), j->delta == juce::File() ? std::string() : j->delta.getFileName().toStdString(),
-                                   j->settings, j->analysis, j->result, 1000000).c_str()));
+        j->error = offline::processAlbum (j->tracks, j->settings, j->album, &j->progress);
+        if (j->error.empty())   // the report, next to each master: what was done, and with which settings
+            for (size_t i = 0; i < j->tracks.size(); ++i)
+            {
+                const auto& t = j->tracks[i];
+                auto text = offline::describe (j->items[i].file.getFileName().toStdString(), offline::shown (t.master.filename()), t.delta.empty() ? std::string() : offline::shown (t.delta.filename()),
+                                               j->settings, *t.file, t.result, 1000000);
+                if (j->tracks.size() > 1) text += "  album      : track " + std::to_string (i + 1) + " of " + std::to_string (j->tracks.size()) + ", " + offline::num (j->album) + " LUFS integrated over the album\n\n";
+                masterOf (j->items[i].file).withFileExtension ("txt").replaceWithText (juce::String::fromUTF8 (text.c_str()));
+            }
         j->finished = true;
     });
 }
 
 void FileComponent::poll()
 {
+    wave.setPlace (player.isOpen() ? player.position() : -1.0);
+    if ((playButton.getButtonText() == "Stop") != player.isPlaying()) showTransport();
     if (job == nullptr) return;
     progressShown = job->progress.done;
     if (! job->finished) return;
@@ -655,28 +1071,41 @@ void FileComponent::poll()
     const auto done = std::move (job);
     progress.setVisible (false);
 
-    if (! done->error.empty())
-        status.setText (juce::String (done->rendering ? "Not rendered: " : "Not read: ") + juce::String::fromUTF8 (done->error.c_str()), juce::dontSendNotification);
-    else if (! done->rendering)
+    if (! done->rendering)
     {
-        analysis = std::move (done->analysis);
-        hasFile = true;
-        wave.setFile (&analysis);
-        fileLabel.setText (file.getFileName() + "     " + juce::String (analysis.rate / 1000.0, 1) + " kHz, " + juce::String (analysis.bits) + "-bit" + (analysis.isFloat ? " float, " : ", ")
-                           + (analysis.channels == 1 ? "mono, " : "stereo, ") + juce::String (offline::length (analysis.seconds())), juce::dontSendNotification);
-        status.setText ("Set the gain and the ceiling, then press Process.", juce::dontSendNotification);
+        for (auto& it : done->items) if (it.analysis != nullptr) items.push_back (it);
+        current = items.empty() ? -1 : 0;
+        trackList.refresh();
+        if (items.size() > 1) trackList.select (0);
+        resized();
+        showTrack (false);
+        if (! done->error.empty()) status.setText ("Not read: " + juce::String::fromUTF8 (done->error.c_str()), juce::dontSendNotification);
+        else if (! items.empty()) showSuggestion();
     }
+    else if (! done->error.empty())
+        status.setText ("Not rendered: " + juce::String::fromUTF8 (done->error.c_str()), juce::dontSendNotification);
     else
     {
-        result = std::move (done->result);
-        hasResult = true;
-        wave.setResult (&result);
-        list.setEvents (result.events, done->settings.midSide);
-        juce::String text = "Written: " + done->master.getFileName() + " and its report";
-        if (done->delta != juce::File()) text << ", " << done->delta.getFileName();
-        text << "  (" << juce::roundToInt (result.speed) << " times real time)";
-        if (done->settings.range > 0.0 && result.rangeOut > done->settings.range + 0.005)
-            text = "The loudness range target is NOT reached: gain moves this slow cannot do it on this file.";
+        double speed = 0.0;
+        bool inRange = true;
+        for (size_t i = 0; i < items.size(); ++i)
+        {
+            auto& r = done->tracks[i].result;
+            speed = juce::jmax (speed, r.speed);
+            inRange &= done->settings.range <= 0.0 || r.rangeOut <= done->settings.range + 0.005;
+            items[i].result = std::make_shared<Result> (std::move (r));
+        }
+        album = done->album;
+        knobs[0].slider.setValue (done->settings.gain, juce::dontSendNotification);   // the one that was found, if it was looked for
+        wave.setLevels (done->settings.gain, done->settings.ceiling);
+        showTrack (true);
+        juce::String text = items.size() == 1 ? "Written: " + masterOf (items[0].file).getFileName() + " and its report" : "Written: " + juce::String ((int) items.size()) + " masters and their reports, next to the files";
+        if (done->settings.loudness < 0.0)
+        {
+            text = "Gain found: " + juce::String (done->settings.gain, 1) + " dB, for " + juce::String (album, 1) + " LUFS. " + text;
+            if (std::abs (album - done->settings.loudness) > 0.15) text = "The loudness wanted is NOT reached: " + juce::String (album, 1) + " LUFS with " + juce::String (done->settings.gain, 1) + " dB, the end of the range.";
+        }
+        if (! inRange) text = "The loudness range target is NOT reached: gain moves this slow cannot do it on " + juce::String (items.size() == 1 ? "this file." : "every file.");
         status.setText (text, juce::dontSendNotification);
     }
     showFigures();
@@ -696,10 +1125,12 @@ void FileComponent::resized()
     auto r = getLocalBounds().reduced (22, 0);
     auto head = r.removeFromTop (56);
     openButton.setBounds (head.removeFromRight (96).withSizeKeepingCentre (96, 30));
+    head.removeFromRight (8);
+    audioButton.setBounds (head.removeFromRight (84).withSizeKeepingCentre (84, 30));
     head.removeFromLeft (210);
     fileLabel.setBounds (head.withTrimmedRight (16));
 
-    auto foot = r.removeFromBottom (150);
+    auto foot = r.removeFromBottom (176);
     r.removeFromBottom (6);
     auto action = foot.removeFromRight (318);
     foot.removeFromRight (14);
@@ -734,17 +1165,24 @@ void FileComponent::resized()
     }
 
     action.removeFromTop (14);
+    auto level = action.removeFromTop (24);
+    loudnessOn.setBounds (level.removeFromLeft (140));
+    level.removeFromLeft (8);
+    loudness.setBounds (level);
+    action.removeFromTop (6);
     auto first = action.removeFromTop (24);
     rangeOn.setBounds (first.removeFromLeft (140));
     first.removeFromLeft (8);
     range.setBounds (first);
-    action.removeFromTop (8);
+    action.removeFromTop (6);
     rangeFrom.setBounds (action.removeFromTop (24));
     action.removeFromTop (12);
     auto second = action.removeFromTop (34);
-    processButton.setBounds (second.removeFromRight (150));
+    processButton.setBounds (second.removeFromRight (112));
+    second.removeFromRight (8);
+    suggestButton.setBounds (second.removeFromRight (84));
     writeDelta.setBounds (second.removeFromLeft (110).withSizeKeepingCentre (110, 24));
-    action.removeFromTop (8);
+    action.removeFromTop (6);
     progress.setBounds (action.removeFromTop (8));
 
     auto bar = r.removeFromBottom (24);
@@ -753,6 +1191,33 @@ void FileComponent::resized()
 
     auto panel = r.removeFromRight (404);
     r.removeFromRight (16);
+    trackList.setVisible (items.size() > 1);
+    if (items.size() > 1)
+    {
+        trackList.setBounds (r.removeFromTop (trackList.wantedHeight()));
+        r.removeFromTop (8);
+    }
+    {
+        auto t = r.removeFromBottom (28);
+        r.removeFromBottom (8);
+        playButton.setBounds (t.removeFromLeft (70));
+        t.removeFromLeft (4);
+        loop.setBounds (t.removeFromLeft (76));
+        t.removeFromLeft (10);
+        auto blindRow = t;
+        heard.setBounds (t.removeFromLeft (216));
+        t.removeFromLeft (4);
+        equal.setBounds (t.removeFromLeft (142));
+        blindButton.setBounds (t.removeFromRight (90));
+        heardBlind.setBounds (blindRow.removeFromLeft (232));
+        blindRow.removeFromLeft (6);
+        saysOriginal.setBounds (blindRow.removeFromLeft (64));
+        blindRow.removeFromLeft (4);
+        saysMaster.setBounds (blindRow.removeFromLeft (64));
+        blindRow.removeFromLeft (10);
+        endTest.setBounds (blindRow.removeFromRight (56));
+        score.setBounds (blindRow);
+    }
     wave.setBounds (r);
     for (int row = 0; row < 4; ++row)
     {
@@ -762,7 +1227,7 @@ void FileComponent::resized()
         figures[row][2].setBounds (line.withTrimmedRight (4));
     }
     panel.removeFromTop (10);
-    estimate.setBounds (panel.removeFromTop (52));
+    estimate.setBounds (panel.removeFromTop (70));
     panel.removeFromTop (6);
     list.setBounds (panel);
 }

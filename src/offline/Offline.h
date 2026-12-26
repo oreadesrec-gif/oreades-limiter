@@ -11,6 +11,7 @@ struct Settings
 {
     double gain = 0.0, ceiling = -1.0, selectivity = 60.0, clip = 0.0, softness = 0.0, protect = 0.0, shortCrest = 1.0, longCrest = 3.5;
     double range = 0.0, rangeFromQuiet = 1.0, rangeTime = 6.0;   // loudness range wanted (0: as it is), share taken by raising the quiet, seconds a move takes
+    double loudness = 0.0;   // integrated loudness wanted, LUFS, all the files taken together (0: the gain is used as it is)
     bool midSide = false, as24 = false;
     int returnStyle = 1;   // a ReleaseState::Return
 };
@@ -74,6 +75,7 @@ struct Result
     double speed = 0.0;         // times real time
 
     Ride ride;
+    std::vector<double> blocks;                      // K-weighted power of each tenth of a second of the master
     std::vector<Event> events;
 
     int bucket = 48;
@@ -104,6 +106,28 @@ Estimate estimate (const Analysis&, double gainDb, double ceilingDb);
 /** Renders the file. `delta` may be empty. With a loudness range to reach, the
     ride is worked out first, and again if the master, once measured, is still over. */
 std::string process (const fs::path& input, const fs::path& master, const fs::path& delta, const Settings&, const Analysis&, Result&, Progress* = nullptr);
+
+/** One file of an album. */
+struct Track
+{
+    fs::path input, master, delta;   // `delta` may be empty
+    const Analysis* file = nullptr;
+    Result result;
+};
+
+/** Renders the files of an album with the same settings and the same gain, so
+    that the levels between them stay those of the mixes. With a loudness to
+    reach, that one gain is looked for, by rendering and measuring, and left in
+    `set.gain`. Several files at a time. */
+std::string processAlbum (std::vector<Track>&, Settings& set, double& albumLoudness, Progress* = nullptr);
+
+/** Integrated loudness of several files as if they were one programme. */
+double integratedOf (const std::vector<const std::vector<double>*>& blocks);
+
+/** A place to start from: the most gain that leaves the limiter a light task,
+    on the file with the highest peaks. */
+struct Suggestion { double gain = 0.0, ceiling = -1.0, loudness = -100.0; };
+Suggestion suggest (const std::vector<const Analysis*>&);
 
 /** What was done, as text: for the terminal and for the report saved next to a master. */
 std::string describe (const std::string& file, const std::string& master, const std::string& delta, const Settings&, const Analysis&, const Result&, int eventsShown = 10);

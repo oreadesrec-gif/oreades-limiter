@@ -334,10 +334,40 @@ int main()
             back[style] = 1000.0 * (last - at) / sr;
             const double tp = dB (std::max (truePeak (q.out[0]), truePeak (q.out[1])));
             std::printf ("      %s: changed from %.1f ms before the crest to %.1f ms after, true peak %.3f dBTP\n",
-                         style == 0 ? "as before" : style == 1 ? "shortened" : "fitted   ", 1000.0 * (at - first) / sr, back[style], tp);
+                         style == 0 ? "steady   " : style == 1 ? "shortened" : "fitted   ", 1000.0 * (at - first) / sr, back[style], tp);
             check (tp <= -1.0 + 0.02, "true peak under the ceiling");
         }
         check (back[1] < 0.5 * back[0] && back[2] < 40.0, "shortened: back in less than half the time; fitted: within 40 ms of the crest");
+    }
+    {
+        std::printf ("\n-- held sounds\n");
+        // What is not the notes, 3 dB over the ceiling, once settled: taken out by fitting the notes themselves.
+        const auto residue = [&] (std::vector<double> hz, int style)
+        {
+            const int len = (int) sr * 9, last = (int) sr * 4;
+            std::vector<float> l ((size_t) len);
+            for (int i = 0; i < len; ++i) { double v = 0; for (double f : hz) v += std::sin (2 * kPi * f * i / sr); l[(size_t) i] = (float) (ceiling * std::pow (10.0, 0.15) / (double) hz.size() * v); }
+            auto r = l;
+            Engine e; e.prepare (sr, 4096); e.setCeiling (ceiling); e.setSelectivity (0.6f); e.setReturn (style);
+            for (int i = 0; i < len; i += 4096) e.process (l.data() + i, r.data() + i, std::min (4096, len - i));
+            std::vector<double> x (l.end() - last, l.end());
+            double all = 0, rest = 0;
+            for (double v : x) all += v * v;
+            for (int again = 0; again < 6; ++again)
+                for (double f : hz)
+                {
+                    double re = 0, im = 0;
+                    for (int i = 0; i < last; ++i) { re += x[(size_t) i] * std::cos (2 * kPi * f * i / sr); im += x[(size_t) i] * std::sin (2 * kPi * f * i / sr); }
+                    for (int i = 0; i < last; ++i) x[(size_t) i] -= 2.0 / last * (re * std::cos (2 * kPi * f * i / sr) + im * std::sin (2 * kPi * f * i / sr));
+                }
+            for (double v : x) rest += v * v;
+            return 10 * std::log10 (rest / all);
+        };
+        const double low = residue ({ 16.0 }, 1), second = residue ({ 440.0, 466.0 }, 1);
+        const double chordShort = residue ({ 220.0, 277.25, 329.75, 440.0 }, 1), chordSteady = residue ({ 220.0, 277.25, 329.75, 440.0 }, 0);
+        std::printf ("      16 Hz %.0f dB, minor second %.0f dB, tempered chord %.0f dB (short), %.0f dB (steady)\n", low, second, chordShort, chordSteady);
+        check (low < -100.0 && second < -100.0, "a 16 Hz pedal and two close notes come out clean");
+        check (chordSteady < chordShort - 8.0, "steady: the gain does not breathe with a held chord");   // the slowest drift is counted here too
     }
     {
         std::printf ("\n-- mid/side\n");
