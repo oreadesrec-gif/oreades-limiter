@@ -28,7 +28,13 @@ Au même endroit, `Oreades-File-Limiter-Windows` contient `Oreades File Limiter.
 
 **Raise quiet passages** ajoute un gain lent avant le limiteur : il remonte les passages faibles et laisse les forts intacts, au bit près. **Look-ahead** (1 à 5 secondes, 3 par défaut) est l'avance qu'il a sur la musique, pour être redescendu avant qu'un passage fort commence. C'est une latence, annoncée à l'hôte ; coupé, il n'en ajoute aucune. La changer pendant la lecture coupe le son un instant. Les autres réglages sont ceux de l'application, décrits plus bas ; ici **under** se règle à la main, 3 LU sous **Integrated** pour commencer.
 
-L'application sur fichier fait mieux quand c'est possible : elle connaît toute l'œuvre, et ses mouvements peuvent être aussi lents qu'on veut. Ici le gain descend en 2 secondes environ avec 3 secondes d'avance, et remonte de 1,5 dB par seconde au plus.
+Avec 3 secondes d'avance, le gain descend en 2 secondes environ, et remonte de 1,5 dB par seconde au plus. L'application sur fichier connaît toute l'œuvre : ses mouvements peuvent être plus lents (6 secondes par défaut), donc plus discrets, mais ils laissent de côté les passages faibles les plus courts. Mêmes réglages (6 dB au plus, 50 %), plage de sonie obtenue sur des œuvres entières :
+
+| | Original | Plugin, 3 s d'avance | Application, 6 s |
+|---|---|---|---|
+| *La Mort d'Åse* | 21,3 LU | 17,1 LU | 18,9 LU |
+| *Egmont* | 18,6 LU | 14,8 LU | 16,1 LU |
+| *Le Roi de la montagne* | 24,8 LU | 19,2 LU | 19,3 LU |
 
 ## Fonctionnement
 
