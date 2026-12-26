@@ -37,6 +37,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout makeParameters()
     layout.add (std::make_unique<Float> (juce::ParameterID { "clipsoft", 1 }, juce::String::fromUTF8 ("Douceur de l'écrêtage"), juce::NormalisableRange<float> (0.0f, 100.0f, 1.0f), 0.0f, percent));
     layout.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { "midside", 1 }, "Mid/Side", false));
     layout.add (std::make_unique<Float> (juce::ParameterID { "msbias", 1 }, juce::String::fromUTF8 ("Mid/Side : part épargnée"), juce::NormalisableRange<float> (-100.0f, 100.0f, 1.0f), 0.0f, spared));
+    layout.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { "return", 1 }, "Retour",
+                                                              juce::StringArray { "Long", "Court", juce::String::fromUTF8 ("Ajusté") }, 1));
     layout.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { "bypass", 1 }, "Bypass", false));
     return layout;
 }
@@ -49,7 +51,8 @@ LimiterProcessor::LimiterProcessor()
       gain (state.getRawParameterValue ("gain")), ceiling (state.getRawParameterValue ("ceiling")),
       selectivity (state.getRawParameterValue ("selectivity")), clip (state.getRawParameterValue ("clip")),
       clipSoftness (state.getRawParameterValue ("clipsoft")), midSide (state.getRawParameterValue ("midside")),
-      midSideBias (state.getRawParameterValue ("msbias")), bypass (state.getRawParameterValue ("bypass"))
+      midSideBias (state.getRawParameterValue ("msbias")), returnStyle (state.getRawParameterValue ("return")),
+      bypass (state.getRawParameterValue ("bypass"))
 {
 }
 
@@ -89,6 +92,7 @@ void LimiterProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     engine.setClipSoftness (clipSoftness->load() * 0.01f);
     engine.setMidSide (midSide->load() > 0.5f);
     engine.setMidSideBias (midSideBias->load() * 0.01f);
+    engine.setReturn (juce::roundToInt (returnStyle->load()));
 
     const bool offline = isNonRealtime();
     const bool off = bypass->load() > 0.5f;

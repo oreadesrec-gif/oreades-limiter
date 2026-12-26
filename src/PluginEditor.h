@@ -80,6 +80,23 @@ private:
     juce::OwnedArray<Choice> choices;
 };
 
+/** How the gain comes back after a short, lone crest: a saved setting with three choices. */
+class ReturnSwitch : public juce::Component
+{
+public:
+    explicit ReturnSwitch (LimiterProcessor&);
+    void resized() override;
+    void paint (juce::Graphics&) override;
+private:
+    struct Choice : juce::Button
+    {
+        Choice (const juce::String& n) : juce::Button (n) {}
+        void paintButton (juce::Graphics&, bool, bool) override;
+    };
+    juce::OwnedArray<Choice> choices;
+    juce::ParameterAttachment link;
+};
+
 class LimiterEditor : public juce::AudioProcessorEditor, private juce::Timer
 {
 public:
@@ -113,7 +130,8 @@ private:
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> midSideLink;
     std::array<Knob, 4> knobs;
     Fine softness, spared;
-    juce::Label softnessName;
+    juce::Label softnessName, returnName;
+    ReturnSwitch returnStyle;
     juce::TooltipWindow tooltips { this, 600 };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (LimiterEditor)

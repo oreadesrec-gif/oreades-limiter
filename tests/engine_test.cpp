@@ -313,6 +313,33 @@ int main()
         }
     }
     {
+        std::printf ("\n-- return after a lone crest\n");
+        // Half a millisecond at 2 kHz, 3 dB over, over quiet music. How long until the output is the input again, to the bit?
+        auto quietMusic = ensemble (sr, 4, 0.05f * ceiling);
+        const int at = (int) sr;
+        for (int i = 0; i < 24; ++i)
+        {
+            const float v = 1.3f * ceiling * std::pow (10.0f, 3.0f / 20.0f) * (float) (std::sin (2 * kPi * i / 24.0) * (0.5 - 0.5 * std::cos (2 * kPi * (i + 0.5) / 24.0)));
+            quietMusic[0][(size_t) (at + i)] += v; quietMusic[1][(size_t) (at + i)] += v;
+        }
+        double back[3];
+        for (int style = 0; style < 3; ++style)
+        {
+            Engine e; e.prepare (sr, 4096); e.setCeiling (ceiling); e.setSelectivity (0.6f); e.setReturn (style);
+            auto q = run (e, quietMusic);
+            const int lat = e.latency();
+            int last = at, first = at;
+            for (int i = lat; i < (int) quietMusic[0].size(); ++i)
+                if (q.out[0][(size_t) i] != quietMusic[0][(size_t) (i - lat)]) { last = i - lat; if (first == at && i - lat < at) first = i - lat; }
+            back[style] = 1000.0 * (last - at) / sr;
+            const double tp = dB (std::max (truePeak (q.out[0]), truePeak (q.out[1])));
+            std::printf ("      %s: changed from %.1f ms before the crest to %.1f ms after, true peak %.3f dBTP\n",
+                         style == 0 ? "as before" : style == 1 ? "shortened" : "fitted   ", 1000.0 * (at - first) / sr, back[style], tp);
+            check (tp <= -1.0 + 0.02, "true peak under the ceiling");
+        }
+        check (back[1] < 0.5 * back[0] && back[2] < 40.0, "shortened: back in less than half the time; fitted: within 40 ms of the crest");
+    }
+    {
         std::printf ("\n-- mid/side\n");
         // A loud centre and a quiet tone on the sides, in the same band.
         Stereo wide;

@@ -3,6 +3,7 @@
 // and fold back count as aliasing. Levels are relative to the fundamental.
 #include "Engine.h"
 #include <cstdio>
+#include <cstdlib>
 #include <numeric>
 #include <set>
 
@@ -47,10 +48,11 @@ static double around (std::vector<double>& p, int bin, bool erase)
 static double dB (double r) { return 10 * std::log10 (std::max (r, 1e-20)); }
 
 struct Tone { double hz, amp; };
+static int returnStyle = ReleaseState::shortened;   // first argument: 0 as before, 1 shortened, 2 fitted
 static std::vector<double> render (double sr, const std::vector<Tone>& tones, float sel, float clip = 1.0f, float soft = 0.0f, bool anyLength = true)
 {
     Engine e; e.prepare (sr, 1024);
-    e.setCeiling (std::pow (10.0f, -0.05f)); e.setSelectivity (sel); e.setClip (clip); e.setClipSoftness (soft);
+    e.setCeiling (std::pow (10.0f, -0.05f)); e.setSelectivity (sel); e.setClip (clip); e.setClipSoftness (soft); e.setReturn (returnStyle);
     if (anyLength) e.setClipTimes (1000.0f, 2000.0f);   // to measure the clipper itself, on a held tone
     const int n = (int) (6 * sr) + kSize;
     std::vector<float> l ((size_t) n), r;
@@ -60,8 +62,9 @@ static std::vector<double> render (double sr, const std::vector<Tone>& tones, fl
     return { l.end() - kSize, l.end() };
 }
 
-int main()
+int main (int argc, char** argv)
 {
+    if (argc > 1) returnStyle = std::atoi (argv[1]);
     const double ceiling = std::pow (10.0, -0.05);
     for (double sr : { 44100.0, 96000.0 })
     {

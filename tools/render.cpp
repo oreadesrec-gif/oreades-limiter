@@ -213,6 +213,7 @@ struct Settings
 {
     double gain = 0.0, ceiling = -1.0, selectivity = 60.0, clip = 0.0, softness = 0.0, protect = 0.0, shortCrest = 1.0, longCrest = 3.5;
     bool midSide = false, delta = true, as24 = false;
+    int returnStyle = ReleaseState::shortened;
 };
 
 struct Report
@@ -236,6 +237,7 @@ std::string render (const fs::path& input, const fs::path& masterPath, const fs:
     engine.setClipTimes ((float) (set.shortCrest * 0.001), (float) (set.longCrest * 0.001));
     engine.setMidSide (set.midSide);
     engine.setMidSideBias ((float) (set.protect * 0.01));
+    engine.setReturn (set.returnStyle);
     engine.prepare (in.rate, kBlock);
 
     WavOut master, delta;
@@ -316,6 +318,7 @@ void print (const fs::path& input, const fs::path& masterPath, const fs::path& d
     std::printf ("  réglages   : gain %s dB, plafond %s dBTP, sélectivité %s %%, écrêtage %s dB", signedNum (set.gain).c_str(), num (set.ceiling).c_str(),
                  num (set.selectivity, 0).c_str(), num (set.clip).c_str());
     if (set.clip > 0.0) std::printf (" (douceur %s %%)", num (set.softness, 0).c_str());
+    std::printf (", retour %s", set.returnStyle == ReleaseState::asBefore ? "long" : set.returnStyle == ReleaseState::fitted ? "ajusté" : "court");
     if (set.midSide)
     {
         std::printf (", mid/side");
@@ -414,6 +417,7 @@ void usage()
                  "  --douceur 50        douceur de l'écrêtage, de 0 à 100 %% (0 par défaut : dur)\n"
                  "  --crete-courte 1    durée de dépassement, en ms, jusqu'à laquelle une crête est écrêtée à pleine profondeur\n"
                  "  --crete-longue 3,5  durée, en ms, à partir de laquelle elle est laissée au limiteur\n"
+                 "  --retour court      retour du gain après une crête brève et isolée : long, court (par défaut) ou ajuste\n"
                  "  --mid-side          centre et côtés traités séparément\n"
                  "  --epargner 60       en mid/side : de -100 (centre épargné) à 100 (côtés épargnés)\n"
                  "  --sortie chemin     début du nom des fichiers écrits (par défaut : à côté du fichier)\n"
@@ -452,6 +456,14 @@ int run (const std::vector<fs::path>& args)
         else if (a == "--crete-longue") ok = value (0.0, 1000.0, set.longCrest);
         else if (a == "--epargner" || a == "--protect") ok = value (-100.0, 100.0, set.protect);
         else if (a == "--mid-side") set.midSide = true;
+        else if (a == "--retour")
+        {
+            const auto which = i + 1 < args.size() ? shown (args[++i]) : std::string();
+            if (which == "long") set.returnStyle = ReleaseState::asBefore;
+            else if (which == "court") set.returnStyle = ReleaseState::shortened;
+            else if (which == "ajuste") set.returnStyle = ReleaseState::fitted;
+            else ok = false;
+        }
         else if (a == "--24") set.as24 = true;
         else if (a == "--sans-delta") set.delta = false;
         else if (a == "--sortie") { if (i + 1 < args.size()) prefix = args[++i]; else ok = false; }

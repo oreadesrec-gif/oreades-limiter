@@ -448,8 +448,57 @@ void ListenSwitch::Choice::paintButton (juce::Graphics& g, bool over, bool)
 }
 
 //==============================================================================
+ReturnSwitch::ReturnSwitch (LimiterProcessor& p)
+    : link (*p.state.getParameter ("return"), [this] (float v)
+            {
+                for (int i = 0; i < choices.size(); ++i) choices[i]->setToggleState (i == juce::roundToInt (v), juce::dontSendNotification);
+            })
+{
+    const char* names[] { "Long", "Court", "Ajusté" };
+    const char* tips[] { "Comme jusqu'à la version 0.5 : après chaque crête, le gain attend 20 ms puis remonte en 60 à 180 ms.",
+                         "Après une crête brève et isolée, le gain remonte en quelques millisecondes. Une note tenue garde son retour lent.",
+                         "Après une crête brève et isolée, la réduction s'arrête avec la crête : le gain remonte comme il est descendu. Une note tenue garde son retour lent." };
+    for (int i = 0; i < 3; ++i)
+    {
+        auto* b = choices.add (new Choice (fr (names[i])));
+        b->setTooltip (fr (tips[i]));
+        b->setClickingTogglesState (true);
+        b->setRadioGroupId (2);
+        b->onClick = [this, i, b] { if (b->getToggleState()) link.setValueAsCompleteGesture ((float) i); };
+        addAndMakeVisible (b);
+    }
+    link.sendInitialUpdate();
+}
+
+void ReturnSwitch::paint (juce::Graphics& g)
+{
+    g.setColour (field);
+    g.fillRoundedRectangle (getLocalBounds().toFloat(), 5.0f);
+}
+
+void ReturnSwitch::resized()
+{
+    auto r = getLocalBounds().reduced (2);
+    const int w = r.getWidth() / juce::jmax (1, choices.size());
+    for (auto* b : choices) b->setBounds (r.removeFromLeft (w));
+}
+
+void ReturnSwitch::Choice::paintButton (juce::Graphics& g, bool over, bool)
+{
+    const bool on = getToggleState();
+    if (on)
+    {
+        g.setColour (line.brighter (0.25f));
+        g.fillRoundedRectangle (getLocalBounds().toFloat(), 3.5f);
+    }
+    g.setColour (on || over ? ui::text : dim);
+    g.setFont (font (12.5f, on ? 600 : 500));
+    g.drawText (getName(), getLocalBounds(), juce::Justification::centred);
+}
+
+//==============================================================================
 LimiterEditor::LimiterEditor (LimiterProcessor& p)
-    : AudioProcessorEditor (p), processor (p), spectrum (p), meters (p), listen (p)
+    : AudioProcessorEditor (p), processor (p), spectrum (p), meters (p), listen (p), returnStyle (p)
 {
     setLookAndFeel (&look);
     addAndMakeVisible (spectrum);
@@ -485,11 +534,16 @@ LimiterEditor::LimiterEditor (LimiterProcessor& p)
     fine (spared, "msbias", "Mid/Side : part épargnée",
           "En Mid/Side, épargne le centre ou les côtés : à 100 %, les bandes n'y touchent plus et l'autre part prend la réduction. Double-clic : neutre.", 80);
     softnessName.setText ("Douceur", juce::dontSendNotification);
-    softnessName.setFont (font (12.5f, 500));
-    softnessName.setColour (juce::Label::textColourId, dim);
-    softnessName.setBorderSize ({ 0, 0, 0, 0 });
-    softnessName.setInterceptsMouseClicks (false, false);
-    addAndMakeVisible (softnessName);
+    returnName.setText ("Retour", juce::dontSendNotification);
+    for (auto* l : { &softnessName, &returnName })
+    {
+        l->setFont (font (12.5f, 500));
+        l->setColour (juce::Label::textColourId, dim);
+        l->setBorderSize ({ 0, 0, 0, 0 });
+        l->setInterceptsMouseClicks (false, false);
+        addAndMakeVisible (l);
+    }
+    addAndMakeVisible (returnStyle);
 
     const char* ids[] { "gain", "clip", "ceiling", "selectivity" };
     const char* names[] { "Gain", "Écrêtage", "Plafond", "Sélectivité" };
@@ -581,6 +635,11 @@ void LimiterEditor::resized()
         {
             softnessName.setBounds (under.removeFromLeft (58));
             softness.slider.setBounds (under);
+        }
+        else if (i == 2)   // ceiling: how the limiter lets go
+        {
+            returnName.setBounds (under.removeFromLeft (50));
+            returnStyle.setBounds (under.withSizeKeepingCentre (juce::jmin (under.getWidth(), 186), 22).withX (under.getX()));
         }
         else if (i == 3)   // selectivity
         {

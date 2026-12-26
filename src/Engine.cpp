@@ -44,11 +44,13 @@ void Engine::prepare (double sampleRate, int maxBlock)
         const double hz = centres[(size_t) (j % kBands)];
         const int hold = (int) std::lround (std::clamp (2.5 / hz, 0.0025, 0.014) * sampleRate);
         smoother[(size_t) j].prepare (hold, look - (hold - 1));
-        release[(size_t) j].prepare (sampleRate, std::clamp (12.0 / hz, 0.06, 0.18));
+        release[(size_t) j].prepare (sampleRate, std::clamp (12.0 / hz, 0.06, 0.18), std::clamp (3.0 / hz, 0.001, 0.03));
     }
     restSpan = 2 * look + 8;   // longer than any smoother keeps a value
     wideSmoother.prepare (stageHold, 0);
-    wideRelease.prepare (sampleRate, 0.09);
+    wideRelease.prepare (sampleRate, 0.09, 0.003);
+    soonSpan = (int) std::lround (0.035 * sampleRate);   // from one crest to the next of a 15 Hz note
+    laterSpan = std::min ((int) std::lround (0.080 * sampleRate), bankDelay - TruePeak::kHalf - 1);
 
     const int stageDelay = TruePeak::kHalf + wideSmoother.delay();
     totalLatency = clipper.delay() + bankDelay + look + stageDelay;
@@ -61,6 +63,7 @@ void Engine::prepare (double sampleRate, int maxBlock)
         pre[(size_t) c].prepare (ringSize);
         wet[(size_t) c].prepare (ringSize);
         peaks[(size_t) c].prepare (ringSize);
+        overs.prepare (ringSize);
         stage[(size_t) c].prepare (stageSize);
         outOriginal[c].assign ((size_t) std::max (1, maxBlock), 0.0f);
         outDriven[c] = outOriginal[c];
@@ -75,6 +78,8 @@ void Engine::reset() noexcept
 {
     for (int c = 0; c < 2; ++c) { dry[(size_t) c].clear(); pre[(size_t) c].clear(); wet[(size_t) c].clear(); stage[(size_t) c].clear(); peaks[(size_t) c].clear(); }
     clipper.reset();
+    overs.clear();
+    bandSoon = bandLater = wideSoon = wideLater = wideDoubt = 0;
     std::fill (bandBlock.begin(), bandBlock.end(), 0.0f);
     std::fill (nextBlock.begin(), nextBlock.end(), 0.0f);
     std::fill (bandRing.begin(), bandRing.end(), 0.0f);
@@ -298,21 +303,36 @@ Engine::Output Engine::process (float* left, float* right, int numSamples) noexc
             if (std::abs (driven[c]) > quiet) loudAge = 0;
         loudAge = std::min (loudAge, 1 << 29) + 1;
         overAge = std::min (overAge, 1 << 29) + 1;
+        bool over = false;
         for (int c = 0; c < 2; ++c)
         {
             float next = -1.0f;
             if (loudAge <= TruePeak::kTaps + 2)
             {
                 next = truePeak.between (wet[(size_t) c].at (pos, TruePeak::kTaps - 1));
-                if (next > ceil) overAge = 0;
+                over |= next > ceil;
             }
             peaks[(size_t) c].write (pos, next);
         }
+        if (over) overAge = 0;
+        overs.write (pos, over ? 1.0f : 0.0f);
+
+        // How many peaks above the ceiling are still to come, for the instant the
+        // bands are judging and for the one the wideband stage is judging.
+        {
+            const int bandAt = bankDelay - TruePeak::kHalf, wideAt = bankDelay + look;
+            const auto flag = [this] (int age) { return (int) *overs.at (pos, age); };
+            bandSoon  += flag (bandAt - soonSpan)  - flag (bandAt);
+            bandLater += flag (bandAt - laterSpan) - flag (bandAt);
+            wideSoon  += flag (wideAt - soonSpan)  - flag (wideAt);
+            wideLater += flag (wideAt - laterSpan) - flag (wideAt);
+        }
+        const int style = returnStyle.load (std::memory_order_relaxed);
 
         // --- bands: which ones make this peak?
         const float* bands = bandBlock.data() + (size_t) (blockPos * 2 * kBands);
         const bool awake = restAge < restSpan;   // else every reduction is zero and stays there
-        if (awake) for (auto& r : release) r.decay();
+        if (awake) for (auto& r : release) r.decay (bandSoon > 0, bandLater > 0, style);
         for (int c = 0; c < 2; ++c)
         {
             const float* read = peaks[(size_t) c].at (pos, bankDelay - TruePeak::kHalf + 1);   // before and after the sample
@@ -366,7 +386,11 @@ Engine::Output Engine::process (float* left, float* right, int numSamples) noexc
         if (++bandRingPos >= look) bandRingPos = 0;
 
         // --- wideband true-peak stage
-        wideRelease.decay();
+        // The count is of peaks on the way in. Where the bands are at work the
+        // signal of this stage is no longer that one: a peak here that was not
+        // one there means the count cannot be trusted for a while.
+        if (wideDoubt > 0) --wideDoubt;
+        wideRelease.decay (wideSoon > 0 || wideDoubt > 0, wideLater > 0 || wideDoubt > 0, style);
         // Where the bands took nothing, this stage sees the signal the peaks were
         // read from on the way in: the same readings serve again.
         stageLoudAge = std::min (stageLoudAge, 1 << 29) + 1;
@@ -383,6 +407,8 @@ Engine::Output Engine::process (float* left, float* right, int numSamples) noexc
             }
             if (peak > ceil)
             {
+                if (*overs.at (pos, bankDelay + look) == 0.0f && *overs.at (pos, bankDelay + look + 1) == 0.0f)
+                    wideDoubt = (int) (0.1 * rate);
                 const float need = 1.0f - target / peak;
                 if (need > wideRelease.now - 0.02f) wideRelease.keep();
                 wideRelease.now = std::max (wideRelease.now, need);

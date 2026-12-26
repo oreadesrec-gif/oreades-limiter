@@ -55,6 +55,8 @@ public:
     /** In mid/side, which part to spare: -1 = the middle is never lowered by the
         bands, 0 = each takes its share, +1 = the sides are never lowered. */
     void setMidSideBias (float bias) noexcept   { midSideBias = bias; }
+    /** How the gain comes back after a short, lone crest: a ReleaseState::Return. */
+    void setReturn (int style) noexcept         { returnStyle = style; }
 
     /** In place, any block size up to maxBlock. The returned pointers hold the
         input before and after the gain, aligned with the output. */
@@ -95,6 +97,10 @@ private:
 
     std::array<Ring, 2> peaks;       // true peak after each sample of `wet`, read as it comes in; -1: not read
     int overAge = 1 << 30;           // samples since a peak above the ceiling came in
+    Ring overs;                      // 1 where that peak was above the ceiling
+    int soonSpan = 0, laterSpan = 0; // how far ahead the release looks: its wait, and all that is known
+    int bandSoon = 0, bandLater = 0, wideSoon = 0, wideLater = 0;   // peaks above the ceiling ahead of the bands, and of the wideband stage
+    int wideDoubt = 0;               // samples during which the wideband stage does not trust that count
     int restAge = 0;                 // samples since a band was last lowered
     int restSpan = 0;                // after which the smoothers hold nothing
 
@@ -114,6 +120,7 @@ private:
     std::atomic<float> gainTarget { 1.0f }, ceiling { 0.891f }, selectivity { 0.6f }, clipTarget { 1.0f }, clipSoftness { 0.0f }, clipShort { 0.001f }, clipLong { 0.0035f };
     std::atomic<float> midSideBias { 0.0f };
     std::atomic<bool> midSide { false };
+    std::atomic<int> returnStyle { ReleaseState::shortened };
     std::vector<float> outOriginal[2], outDriven[2];
     std::array<std::atomic<float>, kParts> bandMeter {};
     std::atomic<float> wideMeter { 0.0f };

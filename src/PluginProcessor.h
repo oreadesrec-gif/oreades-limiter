@@ -47,7 +47,7 @@ public:
     std::atomic<bool> equalLevel { false };
 
 private:
-    std::atomic<float> *gain, *ceiling, *selectivity, *clip, *clipSoftness, *midSide, *midSideBias, *bypass;
+    std::atomic<float> *gain, *ceiling, *selectivity, *clip, *clipSoftness, *midSide, *midSideBias, *returnStyle, *bypass;
     float masterTrim = 1.0f, originalTrim = 1.0f;
     limiter::TruePeak meter;
     std::vector<float> meterTail[2];

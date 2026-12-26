@@ -46,7 +46,7 @@ int main (int argc, char** argv)
 
     auto set = [&] (const char* id, float v) { auto* q = p.state.getParameter (id); q->setValueNotifyingHost (q->convertTo0to1 (v)); };
     set ("gain", 4.0f); set ("ceiling", -1.0f); set ("selectivity", 70.0f); set ("clip", 1.5f); set ("clipsoft", 40.0f);
-    set ("midside", 1.0f); set ("msbias", 60.0f);
+    set ("midside", 1.0f); set ("msbias", 60.0f); set ("return", 2.0f);
     check (p.state.getParameter ("msbias")->getCurrentValueAsText() == juce::String::fromUTF8 ("Côtés 60 %")
            && std::abs (p.state.getParameter ("msbias")->getValueForText ("Centre 50 %") - 0.25f) < 1.0e-4f, "the spared part reads as centre or sides");
     check (p.state.getParameter ("ceiling")->getCurrentValueAsText() == "-1,0 dB", "values read in French");
@@ -113,7 +113,8 @@ int main (int argc, char** argv)
     q.setStateInformation (saved.getData(), (int) saved.getSize());
     check (std::abs (q.state.getRawParameterValue ("gain")->load() - 4.0f) < 0.01f && q.listen == LimiterProcessor::master
            && std::abs (q.state.getRawParameterValue ("clip")->load() - 1.5f) < 0.01f && q.state.getRawParameterValue ("midside")->load() > 0.5f
-           && std::abs (q.state.getRawParameterValue ("clipsoft")->load() - 40.0f) < 0.01f && std::abs (q.state.getRawParameterValue ("msbias")->load() - 60.0f) < 0.01f,
+           && std::abs (q.state.getRawParameterValue ("clipsoft")->load() - 40.0f) < 0.01f && std::abs (q.state.getRawParameterValue ("msbias")->load() - 60.0f) < 0.01f
+           && juce::roundToInt (q.state.getRawParameterValue ("return")->load()) == 2,
            "settings are saved, the listening choice is not");
 
     base.reset();

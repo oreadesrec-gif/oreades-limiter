@@ -84,17 +84,27 @@ private:
 /** Reduction with a programme-dependent return: isolated peaks recover fast,
     sustained reduction recovers slowly. The return waits a little more than
     half a period of the lowest notes: without that wait the gain moves between
-    two crests of the same wave, which is distortion. */
+    two crests of the same wave, which is distortion.
+
+    The limiter reads the peaks long before it judges them, so it knows whether
+    another one is coming. When none is, the wait serves nothing and is dropped;
+    and after a short, lone crest the return can be much quicker (`shortened`),
+    or the reduction can simply end with the crest (`fitted`: the smoother then
+    brings the gain back the way it took it down). The longer the reduction has
+    been held, the less of that: a held note still gets its slow return. */
 struct ReleaseState
 {
+    enum Return { asBefore, shortened, fitted };
     static constexpr float kFaint = 1.0e-3f;
+    static constexpr float kHeld = 0.3f;   // of `now` reached by `slow`: about 125 ms of reduction, from where the return is the usual one
     float now = 0.0f, slow = 0.0f;
-    float fastDecay = 0.999f, slowRise = 0.0001f, slowDecay = 0.9999f;
+    float fastDecay = 0.999f, quickDecay = 0.99f, slowRise = 0.0001f, slowDecay = 0.9999f;
     int hold = 0, waiting = 0;
 
-    void prepare (double sampleRate, double fastSeconds)
+    void prepare (double sampleRate, double fastSeconds, double quickSeconds)
     {
-        fastDecay = (float) std::exp (-1.0 / (fastSeconds * sampleRate));
+        fastDecay  = (float) std::exp (-1.0 / (fastSeconds * sampleRate));
+        quickDecay = (float) std::exp (-1.0 / (quickSeconds * sampleRate));
         slowRise  = (float) (1.0 - std::exp (-1.0 / (0.35 * sampleRate)));
         slowDecay = (float) std::exp (-1.0 / (1.1 * sampleRate));
         hold = (int) std::lround (0.020 * sampleRate);
@@ -103,15 +113,27 @@ struct ReleaseState
     void reset() noexcept { now = slow = 0.0f; waiting = 0; }
     /** The reduction in place is still needed. */
     void keep() noexcept { waiting = hold; }
-    void decay() noexcept
+
+    /** `soon`: another peak above the ceiling comes within the wait. `later`: one
+        comes within the look-ahead. */
+    void decay (bool soon, bool later, int style) noexcept
     {
         if (now <= 0.0f && slow <= 0.0f) return;
         // Under kFaint (less than a hundredth of a decibel) the slow return has
         // nothing left to protect: it ends at the fast pace, and the filter bank,
         // which runs as long as a band is lowered, can stop seconds earlier.
         slow = now > slow ? slow + (now - slow) * slowRise : slow * (now < kFaint ? fastDecay : slowDecay);
-        if (waiting > 0) { --waiting; return; }
-        now = std::max (now * fastDecay, 0.75f * slow);
+        if (style == asBefore) { soon = later = true; }
+        if (waiting > 0 && soon) { --waiting; return; }
+        waiting = 0;
+        float rate = fastDecay;
+        if (! later && now > 0.0f)
+        {
+            const float held = std::min (1.0f, slow / (kHeld * now));   // 0: a lone crest, 1: a held reduction
+            rate = (style == fitted ? 0.0f : quickDecay) * (1.0f - held) + fastDecay * held;
+            slow *= held + (1.0f - held) * rate;                        // a lone crest leaves no slow return behind
+        }
+        now = std::max (now * rate, 0.75f * slow);
         if (now < 1.0e-5f) now = slow = 0.0f;
     }
 };
