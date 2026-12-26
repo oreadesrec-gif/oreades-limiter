@@ -50,8 +50,34 @@ private:
     Coeff shelf {}, highpass {};
 };
 
+/** Loudness range, EBU Tech 3342: how far apart the quiet and the loud passages
+    of a programme are. Short-term loudness values (three seconds each) under
+    -70 LUFS are left out, then those more than 20 LU under the mean of the
+    rest; the range is the distance from the 10th to the 95th percentile. */
+struct LoudnessRange
+{
+    double range = 0.0, low = -100.0, high = -100.0;   // LU, LUFS, LUFS
+
+    static double toLufs (double power) noexcept { return power > 1.0e-10 ? -0.691 + 10.0 * std::log10 (power) : -100.0; }
+
+    /** From the mean-square power of every short-term window. */
+    static LoudnessRange of (std::vector<double> powers)
+    {
+        powers.erase (std::remove_if (powers.begin(), powers.end(), [] (double p) { return toLufs (p) < -70.0; }), powers.end());
+        if (powers.empty()) return {};
+        double mean = 0.0;
+        for (double p : powers) mean += p;
+        mean /= (double) powers.size();
+        powers.erase (std::remove_if (powers.begin(), powers.end(), [mean] (double p) { return p < mean * 0.01; }), powers.end());
+        if (powers.size() < 2) return {};
+        std::sort (powers.begin(), powers.end());
+        const auto at = [&] (double part) { return toLufs (powers[(size_t) ((double) (powers.size() - 1) * part + 0.5)]); };
+        return { at (0.95) - at (0.10), at (0.10), at (0.95) };
+    }
+};
+
 /** ITU-R BS.1770 / EBU R128 loudness of a stereo signal: momentary, short-term
-    and gated integrated. */
+    and gated integrated, and its loudness range. */
 class Loudness
 {
 public:
@@ -69,9 +95,10 @@ public:
         for (auto& c : state) c = {};
         steps.fill (0.0);
         counts.fill (0);
+        ranges.fill (0);
         filled = stepPos = inHop = 0;
         sum = 0.0;
-        momentary = shortTerm = integrated = kSilence;
+        momentary = shortTerm = integrated = range = kSilence;
     }
 
     void process (const float* l, const float* r, int n) noexcept
@@ -88,6 +115,7 @@ public:
     void requestReset() noexcept { resetWanted = true; }
 
     std::atomic<float> momentary { kSilence }, shortTerm { kSilence }, integrated { kSilence };
+    std::atomic<float> range { kSilence };   // in LU; kSilence until there is one
 
 private:
     static float toLufs (double power) noexcept { return power > 1.0e-10 ? (float) (-0.691 + 10.0 * std::log10 (power)) : kSilence; }
@@ -117,7 +145,37 @@ private:
                 integrate();
             }
         }
-        if (filled >= 30) shortTerm = toLufs (mean (30));
+        if (filled >= 30)
+        {
+            const float s = toLufs (mean (30));
+            shortTerm = s;
+            if (s >= -70.0f)
+            {
+                ++ranges[(size_t) std::clamp ((int) ((s + 70.0f) * 20.0f), 0, kBins - 1)];
+                spread();
+            }
+        }
+    }
+
+    /** The loudness range so far, from the short-term values sorted into bins of 0.05 LU. */
+    void spread() noexcept
+    {
+        double p = 0.0; long long n = 0;
+        for (int i = 0; i < kBins; ++i) if (ranges[(size_t) i]) { p += (double) ranges[(size_t) i] * binPower (i); n += ranges[(size_t) i]; }
+        if (! n) return;
+        const int from = std::max (0, (int) ((toLufs (p / (double) n) - 20.0f + 70.0f) * 20.0f));
+        n = 0;
+        for (int i = from; i < kBins; ++i) n += ranges[(size_t) i];
+        if (n < 2) return;
+        const long long lowAt = (long long) ((double) (n - 1) * 0.10 + 0.5), highAt = (long long) ((double) (n - 1) * 0.95 + 0.5);
+        int low = from, high = from; long long seen = 0;
+        for (int i = from; i < kBins; ++i)
+        {
+            if (seen <= lowAt && lowAt < seen + ranges[(size_t) i]) low = i;
+            if (seen <= highAt && highAt < seen + ranges[(size_t) i]) high = i;
+            seen += ranges[(size_t) i];
+        }
+        range = (float) (high - low) * 0.05f;
     }
 
     static double binPower (int i) noexcept { return std::pow (10.0, (-70.0 + (i + 0.5) * 0.05 + 0.691) / 10.0); }
@@ -137,7 +195,7 @@ private:
     KWeighting weighting;
     std::array<KWeighting::Channel, 2> state;
     std::array<double, 30> steps {};
-    std::array<long long, kBins> counts {};
+    std::array<long long, kBins> counts {}, ranges {};   // momentary values for the integrated loudness; short-term values for the range
     int hop = 4800, filled = 0, stepPos = 0, inHop = 0;
     double sum = 0.0;
     std::atomic<bool> resetWanted { false };

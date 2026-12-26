@@ -1,6 +1,6 @@
 # Oreades Limiter
 
-Limiteur de mastering VST3 qui baisse d'abord les fréquences responsables de chaque crête, au lieu de tout le signal. Version 0.6.1. Le plugin et l'outil de rendu sont en anglais ; les réglages ci-dessous portent leurs noms à l'écran.
+Limiteur de mastering VST3 qui baisse d'abord les fréquences responsables de chaque crête, au lieu de tout le signal. Version 0.7. Le plugin et l'outil de rendu sont en anglais ; les réglages ci-dessous portent leurs noms à l'écran.
 
 ## Installer
 
@@ -79,6 +79,20 @@ Pour comparaison, un creux de gain large bande ajusté à la crête avec 0,3 ms 
 `--release long`, `short` ou `fitted` choisit le retour après une crête isolée. `--short-peak 1 --long-peak 3.5` change les deux durées de l'écrêteur, en millisecondes, pour les essayer à l'oreille.
 
 Écrit `file.master.wav` et `file.delta.wav` à côté du fichier (master + delta = le fichier avec son gain), et affiche la crête vraie et la sonie avant et après, la sonie prise par le limiteur, la part d'échantillons modifiés, le niveau de ce qui est retiré et la réduction la plus forte. Fichiers mono ou stéréo, 16, 24 ou 32 bits, RF64 compris. Sortie en 32 bits flottant, ou en 24 bits sans dither avec `--24`. Sans réglage, la commande affiche la liste complète.
+
+### Plage de sonie (LRA)
+
+    oreades-render file.wav --range 20
+
+`--range 20` demande une plage de sonie (LRA, EBU Tech 3342) de 20 LU au plus. La LRA est une statistique du programme entier : le plugin l'affiche (**Loudness range**), mais seul l'outil sur fichier peut la garantir, parce qu'il lit tout le fichier avant de toucher à un échantillon.
+
+1. Lecture de la sonie de chaque dixième de seconde du fichier, et de sa LRA.
+2. Si elle dépasse la cible, calcul d'une courbe de gain lente : les passages au niveau du haut de la plage gardent leur niveau, ceux du bas sont remontés de ce que la plage doit perdre, et entre les deux en proportion. Plus bas que le bas de la plage, le gain ne monte plus : le silence n'est pas déterré. La courbe est lissée sur 6 secondes (`--range-time`), comme une main sur un fader. Sa force est trouvée par essais sur la sonie du fichier, pas estimée.
+3. Application de la courbe, puis limiteur, puis mesure de la LRA du master. Si elle dépasse encore, la courbe est recalculée et le rendu refait, deux fois au plus.
+
+`--range-from loud` baisse les passages forts au lieu de remonter les faibles ; `--range-from both` fait moitié-moitié. Si la cible ne peut pas être atteinte avec des mouvements aussi lents, l'outil le dit en toutes lettres et sort avec le code 3.
+
+Avec `--range`, le delta est ce que le limiteur retire après la courbe de gain : master + delta = le fichier avec son gain et sa courbe.
 
 ## Compiler
 

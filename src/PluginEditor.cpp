@@ -334,7 +334,7 @@ void HistoryView::paint (juce::Graphics& g)
 //==============================================================================
 MeterView::MeterView (LimiterProcessor& p) : processor (p)
 {
-    setTooltip ("Click to reset the readings");
+    setTooltip ("Click to reset the readings. Integrated loudness and loudness range are those of everything played since the last reset.");
     setMouseCursor (juce::MouseCursor::PointingHandCursor);
 }
 
@@ -398,6 +398,7 @@ void MeterView::paint (juce::Graphics& g)
     show ("Integrated", processor.loudness.integrated, "LUFS", true);
     show ("Short-term", processor.loudness.shortTerm, "LUFS", false);
     show ("Momentary", processor.loudness.momentary, "LUFS", false);
+    show ("Loudness range", processor.loudness.range, "LU", false);
     show ("True peak max", peakMax, "dBTP", false);
 }
 

@@ -406,6 +406,23 @@ int main()
         l.process (s.data(), s.data(), (int) s.size());
         std::printf ("      EBU Tech 3341 case 1: %.2f / %.2f / %.2f LUFS\n", l.momentary.load(), l.shortTerm.load(), l.integrated.load());
         check (std::abs (l.integrated + 23.0f) < 0.1f && std::abs (l.shortTerm + 23.0f) < 0.1f && std::abs (l.momentary + 23.0f) < 0.1f, "1 kHz at -23 dBFS reads -23 LUFS");
+
+        // EBU Tech 3342, test signals 1 to 4: a tone held 20 s at each level.
+        const auto rangeOf = [&] (std::initializer_list<double> levels)
+        {
+            Loudness m; m.prepare (sr);
+            std::vector<float> tone ((size_t) sr * 20);
+            for (double level : levels)
+            {
+                for (size_t i = 0; i < tone.size(); ++i) tone[i] = (float) (std::pow (10, level / 20.0) * std::sin (2 * kPi * 1000 * (double) i / sr));
+                m.process (tone.data(), tone.data(), (int) tone.size());
+            }
+            return (double) m.range.load();
+        };
+        const double r1 = rangeOf ({ -20, -30 }), r2 = rangeOf ({ -20, -15 }), r3 = rangeOf ({ -40, -20 }), r4 = rangeOf ({ -50, -35, -20, -35, -50 });
+        std::printf ("      EBU Tech 3342 cases 1 to 4: %.2f / %.2f / %.2f / %.2f LU\n", r1, r2, r3, r4);
+        check (std::abs (r1 - 10) < 1 && std::abs (r2 - 5) < 1 && std::abs (r3 - 20) < 1 && std::abs (r4 - 15) < 1, "loudness range reads 10, 5, 20 and 15 LU");
+        check (std::abs (LoudnessRange::of ({ 1.0, 1.0, 1.0, 0.1, 0.1, 0.1, 0.1, 0.1 }).range - 10.0) < 0.01, "and the same from a list of short-term values");
     }
     {
         // A limiter that takes 2 dB of loudness away, played by hand: the match reads it, whatever the music does.

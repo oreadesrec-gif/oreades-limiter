@@ -210,20 +210,152 @@ struct PeakMeter
 struct Settings
 {
     double gain = 0.0, ceiling = -1.0, selectivity = 60.0, clip = 0.0, softness = 0.0, protect = 0.0, shortCrest = 1.0, longCrest = 3.5;
+    double range = 0.0, rangeFromQuiet = 1.0, rangeTime = 6.0;   // loudness range wanted (0: as it is), share taken by raising the quiet, seconds a move takes
     bool midSide = false, delta = true, as24 = false;
     int returnStyle = ReleaseState::shortened;
 };
+
+/** A slow gain ride that brings the loudness range of a file down to a target:
+    one gain every tenth of a second, worked out from the loudness of the whole
+    file before a single sample is changed. */
+struct Ride
+{
+    std::vector<float> gain;   // linear, per tenth of a second; empty: no ride
+    int hop = 4800;
+    double before = 0.0, expected = 0.0, up = 0.0, down = 0.0, fastest = 0.0;   // LU, LU, dB, dB, dB per second
+    bool reached = true;
+
+    float at (uint64_t frame) const noexcept
+    {
+        const double x = ((double) frame + 0.5) / hop - 0.5;
+        const int last = (int) gain.size() - 1, k = std::clamp ((int) std::floor (x), 0, last);
+        const float part = (float) std::clamp (x - k, 0.0, 1.0);
+        return gain[(size_t) k] + part * (gain[(size_t) std::min (k + 1, last)] - gain[(size_t) k]);
+    }
+};
+
+/** The K-weighted power of every tenth of a second of a file. */
+std::string analyse (const fs::path& input, std::vector<double>& blocks, int& hop)
+{
+    WavIn in;
+    if (const auto error = in.open (input); ! error.empty()) return error;
+    KWeighting weighting;
+    weighting.prepare (in.rate);
+    KWeighting::Channel state[2];
+    hop = std::max (1, (int) std::lround (in.rate * 0.1));
+    std::vector<float> left (kBlock), right (kBlock);
+    double sum = 0.0;
+    int filled = 0;
+    while (in.done < in.frames)
+    {
+        const int n = in.next (left.data(), right.data());
+        if (n == 0) break;
+        for (int i = 0; i < n; ++i)
+        {
+            const double a = weighting.run (state[0], left[(size_t) i]), b = weighting.run (state[1], right[(size_t) i]);
+            sum += a * a + b * b;
+            if (++filled == hop) { blocks.push_back (sum / hop); sum = 0.0; filled = 0; for (auto& c : state) KWeighting::settle (c); }
+        }
+    }
+    return {};
+}
+
+/** Short-term values (three seconds, one every tenth of a second) from those blocks. */
+std::vector<double> shortTerm (const std::vector<double>& blocks)
+{
+    std::vector<double> out;
+    double sum = 0.0;
+    for (size_t k = 0; k < blocks.size(); ++k)
+    {
+        sum += blocks[k];
+        if (k >= 30) sum -= blocks[k - 30];
+        if (k >= 29) out.push_back (sum / 30.0);
+    }
+    return out;
+}
+
+/** The gentlest ride that brings the range to `target`.
+
+    The gain of each instant depends on the loudness around it (three seconds):
+    passages at the loud end of the range keep their level, those at the quiet
+    end are raised by what the range has to lose, and in between in proportion
+    (or the other way round, lowering the loud, according to `fromQuiet`).
+    Quieter than the quiet end, the gain stays the same: silence is not dug out.
+    The curve is then smoothed over `seconds`, so that it is a hand on a fader
+    and not a compressor. Its strength is found by trying: the range that
+    results is worked out from the loudness of the file, not guessed. */
+Ride solve (const std::vector<double>& blocks, int hop, double target, double fromQuiet, double seconds)
+{
+    Ride ride;
+    ride.hop = hop;
+    const auto in = LoudnessRange::of (shortTerm (blocks));
+    ride.before = ride.expected = in.range;
+    if (in.range <= target || blocks.size() < 60) return ride;
+
+    const int n = (int) blocks.size();
+    std::vector<double> around ((size_t) n);   // loudness around each block, LUFS
+    {
+        std::vector<double> total ((size_t) n + 1, 0.0);
+        for (int k = 0; k < n; ++k) total[(size_t) k + 1] = total[(size_t) k] + blocks[(size_t) k];
+        for (int k = 0; k < n; ++k)
+        {
+            const int from = std::max (0, k - 15), to = std::min (n, k + 15);
+            around[(size_t) k] = LoudnessRange::toLufs ((total[(size_t) to] - total[(size_t) from]) / (to - from));
+        }
+    }
+    const int half = std::max (1, (int) std::lround (seconds * 5.0));   // blocks each side
+    std::vector<double> weight ((size_t) (2 * half + 1));
+    for (int i = -half; i <= half; ++i) weight[(size_t) (i + half)] = 0.5 + 0.5 * std::cos (kPi * i / (half + 1.0));
+
+    const double span = in.high - in.low;
+    std::vector<double> raw ((size_t) n), smooth ((size_t) n), moved ((size_t) n);
+    const auto rangeWith = [&] (double strength)
+    {
+        for (int k = 0; k < n; ++k)
+            raw[(size_t) k] = strength * (fromQuiet * std::clamp (in.high - around[(size_t) k], 0.0, span)
+                                          - (1.0 - fromQuiet) * std::clamp (around[(size_t) k] - in.low, 0.0, span));
+        for (int k = 0; k < n; ++k)
+        {
+            double sum = 0.0, weights = 0.0;
+            for (int i = std::max (-half, -k); i <= std::min (half, n - 1 - k); ++i) { sum += weight[(size_t) (i + half)] * raw[(size_t) (k + i)]; weights += weight[(size_t) (i + half)]; }
+            smooth[(size_t) k] = sum / weights;
+            moved[(size_t) k] = blocks[(size_t) k] * std::pow (10.0, smooth[(size_t) k] / 10.0);
+        }
+        return LoudnessRange::of (shortTerm (moved)).range;
+    };
+
+    double low = 0.0, high = 1.0;
+    if (rangeWith (1.0) > target) { ride.reached = false; low = 1.0; }
+    else
+        for (int i = 0; i < 24; ++i)
+        {
+            const double middle = 0.5 * (low + high);
+            (rangeWith (middle) > target ? low : high) = middle;
+        }
+    ride.expected = rangeWith (ride.reached ? high : 1.0);
+    ride.gain.resize ((size_t) n);
+    for (int k = 0; k < n; ++k)
+    {
+        ride.gain[(size_t) k] = (float) std::pow (10.0, smooth[(size_t) k] / 20.0);
+        ride.up = std::max (ride.up, smooth[(size_t) k]);
+        ride.down = std::min (ride.down, smooth[(size_t) k]);
+        if (k > 0) ride.fastest = std::max (ride.fastest, std::abs (smooth[(size_t) k] - smooth[(size_t) k - 1]) * 10.0);
+    }
+    return ride;
+}
 
 struct Report
 {
     double rate = 0, seconds = 0, peakIn = 0, peakOut = 0, lufsIn = 0, lufsDriven = 0, lufsOut = 0;
     double changed = 0, removedDb = 0, bands = 0, sides = 0, wide = 0, clip = 0, bandHz = 0, speed = 0;
+    double rangeIn = -100, rangeOut = -100;
     bool sideMost = false;
     uint64_t frames = 0;
 };
 
-std::string render (const fs::path& input, const fs::path& masterPath, const fs::path& deltaPath, const Settings& set, Report& rep, WavIn& in)
+std::string render (const fs::path& input, const fs::path& masterPath, const fs::path& deltaPath, const Settings& set, Report& rep, WavIn& in, const Ride* ride = nullptr)
 {
+    in = WavIn();
     if (const auto error = in.open (input); ! error.empty()) return error;
 
     Engine engine;
@@ -258,6 +390,17 @@ std::string render (const fs::path& input, const fs::path& masterPath, const fs:
     {
         int n = in.done < in.frames ? in.next (left.data(), right.data()) : 0;
         if (n == 0) { n = kBlock; std::fill (left.begin(), left.end(), 0.0f); std::fill (right.begin(), right.end(), 0.0f); }   // lets the end come out
+        else
+        {
+            loudIn.process (left.data(), right.data(), n);
+            peakIn.feed (left.data(), right.data(), n);
+            if (ride != nullptr && ! ride->gain.empty())   // the loudness range first, then the limiter
+                for (int i = 0; i < n; ++i)
+                {
+                    const float g = ride->at (in.done - (uint64_t) n + (uint64_t) i);
+                    left[(size_t) i] *= g; right[(size_t) i] *= g;
+                }
+        }
         const auto out = engine.process (left.data(), right.data(), n);
 
         for (int b = 0; b < Engine::kBands; ++b)
@@ -285,10 +428,8 @@ std::string render (const fs::path& input, const fs::path& masterPath, const fs:
         }
         master.write (l, r, count);
         if (set.delta) delta.write (removedL.data(), removedR.data(), count);
-        loudIn.process (out.original[0] + skip, out.original[1] + skip, count);
         loudDriven.process (dl, dr, count);
         loudOut.process (l, r, count);
-        peakIn.feed (out.original[0] + skip, out.original[1] + skip, count);
         peakOut.feed (l, r, count);
         toWrite -= (uint64_t) count;
     }
@@ -301,6 +442,7 @@ std::string render (const fs::path& input, const fs::path& masterPath, const fs:
     rep.speed = rep.seconds / std::max (1.0e-6, std::chrono::duration<double> (std::chrono::steady_clock::now() - begin).count());
     rep.peakIn = dB (peakIn.peak); rep.peakOut = dB (peakOut.peak);
     rep.lufsIn = loudIn.integrated; rep.lufsDriven = loudDriven.integrated; rep.lufsOut = loudOut.integrated;
+    rep.rangeIn = loudIn.range; rep.rangeOut = loudOut.range;
     rep.changed = in.frames ? (double) changed / (double) in.frames : 0.0;
     rep.removedDb = masterPower > 0.0 && removedPower > 0.0 ? 10.0 * std::log10 (removedPower / masterPower) : -200.0;
     rep.bands = -dB (1.0 - bands); rep.sides = -dB (1.0 - sides); rep.wide = -dB (1.0 - wide); rep.clip = -dB (1.0 - clip);
@@ -308,7 +450,7 @@ std::string render (const fs::path& input, const fs::path& masterPath, const fs:
     return {};
 }
 
-void print (const fs::path& input, const fs::path& masterPath, const fs::path& deltaPath, const Settings& set, const Report& rep, const WavIn& in)
+void print (const fs::path& input, const fs::path& masterPath, const fs::path& deltaPath, const Settings& set, const Report& rep, const WavIn& in, const Ride* ride = nullptr)
 {
     const auto lufs = [] (double v) { return v <= -70.0 ? std::string ("    -") : num (v); };
     std::printf ("\n  file       : %s, %.0f Hz, %d-bit%s, %s, %s\n", shown (input.filename()).c_str(), in.rate, in.bits, in.isFloat ? " float" : "",
@@ -324,10 +466,30 @@ void print (const fs::path& input, const fs::path& masterPath, const fs::path& d
     }
     std::printf ("\n\n                        original      master\n");
     std::printf ("  true peak            %8s    %8s   dBTP\n", num (rep.peakIn, 2).c_str(), num (rep.peakOut, 2).c_str());
-    std::printf ("  integrated loudness  %8s    %8s   LUFS\n\n", lufs (rep.lufsIn).c_str(), lufs (rep.lufsOut).c_str());
+    std::printf ("  integrated loudness  %8s    %8s   LUFS\n", lufs (rep.lufsIn).c_str(), lufs (rep.lufsOut).c_str());
+    std::printf ("  loudness range       %8s    %8s   LU\n\n", lufs (rep.rangeIn).c_str(), lufs (rep.rangeOut).c_str());
+
+    if (set.range > 0.0 && ride != nullptr)
+    {
+        if (ride->gain.empty())
+            std::printf ("  loudness range: already within %s LU, nothing was moved.\n\n", num (set.range).c_str());
+        else
+        {
+            std::printf ("  loudness range ride           : ");
+            if (ride->up > 0.05) std::printf ("quiet passages up by %s dB at most", num (ride->up).c_str());
+            if (ride->up > 0.05 && ride->down < -0.05) std::printf (", ");
+            if (ride->down < -0.05) std::printf ("loud passages down by %s dB at most", num (-ride->down).c_str());
+            std::printf (", never faster than %s dB per second\n", num (ride->fastest, 2).c_str());
+            if (rep.rangeOut > set.range + 0.005)
+                std::printf ("  THE TARGET OF %s LU IS NOT REACHED: moves over %s s cannot do it on this file. Try a shorter --range-time.\n",
+                             num (set.range).c_str(), num (set.rangeTime).c_str());
+            std::printf ("\n");
+        }
+    }
 
     if (rep.changed <= 0.0)
-        std::printf ("  Nothing goes over the ceiling: the master is the original%s, bit for bit.\n", std::abs (set.gain) > 0.05 ? " with its gain" : "");
+        std::printf ("  Nothing goes over the ceiling: the master is the original%s, bit for bit.\n",
+                     ride != nullptr && ! ride->gain.empty() ? " with its gain ride" : std::abs (set.gain) > 0.05 ? " with its gain" : "");
     else
     {
         if (rep.lufsOut > -70.0 && rep.lufsDriven > -70.0)
@@ -348,6 +510,25 @@ void print (const fs::path& input, const fs::path& masterPath, const fs::path& d
     std::printf ("\n  written    : %s", shown (masterPath.filename()).c_str());
     if (set.delta) std::printf (", %s", shown (deltaPath.filename()).c_str());
     std::printf ("   (%s, %s times real time)\n\n", set.as24 ? "24-bit, no dither" : "32-bit float", num (rep.speed, 0).c_str());
+}
+
+/** Renders a file. With a loudness range to reach, the ride is worked out
+    first, and worked out again if the master, once measured, is still over. */
+std::string process (const fs::path& input, const fs::path& masterPath, const fs::path& deltaPath, const Settings& set, Report& rep, WavIn& in, Ride& ride)
+{
+    if (set.range <= 0.0) return render (input, masterPath, deltaPath, set, rep, in);
+    std::vector<double> blocks;
+    int hop = 4800;
+    if (const auto error = analyse (input, blocks, hop); ! error.empty()) return error;
+    double aim = set.range - 0.1;
+    for (int attempt = 0; attempt < 3; ++attempt)
+    {
+        ride = solve (blocks, hop, aim, set.rangeFromQuiet, set.rangeTime);
+        if (const auto error = render (input, masterPath, deltaPath, set, rep, in, &ride); ! error.empty()) return error;
+        if (ride.gain.empty() || ! ride.reached || rep.rangeOut <= set.range + 0.005) break;
+        aim -= rep.rangeOut - set.range + 0.1;
+    }
+    return {};
 }
 
 /** Renders a made-up file and checks what comes back. */
@@ -399,6 +580,37 @@ int selfTest()
         }
         check (worst < 1.0e-5, "master + delta = the file with its gain, sample for sample");
     }
+    {
+        // Loud and quiet passages, 24 LU apart, to bring within 12 LU.
+        WavOut out;
+        out.open (source, rate, 2, false);
+        std::mt19937 rng (5);
+        std::normal_distribution<float> noise (0.0f, 1.0f);
+        const float levels[] { 0.25f, 0.016f, 0.07f, 0.016f, 0.25f, 0.03f };
+        std::vector<float> l ((size_t) kBlock), r ((size_t) kBlock);
+        float a = 0, b = 0, level = levels[0];
+        const int total = (int) rate * 72;
+        for (int i = 0; i < total; i += kBlock)
+        {
+            for (int k = 0; k < kBlock; ++k)
+            {
+                level += 0.0002f * (levels[std::min (5, (i + k) / ((int) rate * 12))] - level);
+                a += 0.2f * (noise (rng) - a); b += 0.2f * (noise (rng) - b);
+                l[(size_t) k] = level * a; r[(size_t) k] = level * b;
+            }
+            out.write (l.data(), r.data(), std::min (kBlock, total - i));
+        }
+        out.close();
+        Settings wide, narrow;
+        narrow.range = 12.0;
+        Report before, after; WavIn file; Ride none, ride;
+        const auto e1 = process (source, masterPath, deltaPath, wide, before, file, none);
+        const auto e2 = process (source, masterPath, deltaPath, narrow, after, file, ride);
+        if (e1.empty() && e2.empty()) print (source, masterPath, deltaPath, narrow, after, file, &ride);
+        check (e1.empty() && e2.empty() && before.rangeOut > 18.0 && std::abs (before.rangeOut - before.rangeIn) < 0.2, "without a target the loudness range is left as it is");
+        check (after.rangeOut <= 12.0 + 0.005 && after.rangeOut > 11.0, "with a target of 12 LU the master is within it, and not far under");
+        check (ride.up > 3.0 && ride.down > -0.05 && ride.fastest < 5.0 && after.peakOut <= -1.0 + 0.02, "by raising the quiet passages, over seconds, under the same ceiling");
+    }
     for (const auto& p : { source, masterPath, deltaPath }) { std::error_code ignored; fs::remove (p, ignored); }
     std::printf ("\n%s\n", failures ? "FAILED" : "All good");
     return failures ? 1 : 0;
@@ -416,12 +628,15 @@ void usage()
                  "  --short-peak 1      time over the ceiling, in ms, up to which a peak is clipped at full depth\n"
                  "  --long-peak 3.5     time, in ms, from which it is left to the limiter\n"
                  "  --release short     how the gain comes back after a short, isolated peak: long, short (default) or fitted\n"
+                 "  --range 20          loudness range wanted at most, in LU (EBU Tech 3342): a slow gain ride before the limiter\n"
+                 "  --range-from quiet  what the ride moves: quiet (raises the quiet passages, default), loud (lowers the loud ones) or both\n"
+                 "  --range-time 6      seconds a gain move takes (default 6)\n"
                  "  --mid-side          mid and side processed separately\n"
                  "  --protect 60        in mid/side: from -100 (mid protected) to 100 (side protected)\n"
                  "  --out path          start of the names of the files written (default: next to the file)\n"
                  "  --24                writes 24-bit without dither, instead of 32-bit float\n"
                  "  --no-delta          does not write the file of what is removed\n\n"
-                 "Writes file.master.wav and file.delta.wav (master + delta = the file with its gain),\n"
+                 "Writes file.master.wav and file.delta.wav (master + delta = the file with its gain and its ride),\n"
                  "and prints what the limiter did. Mono or stereo files, PCM or float, RF64 included.\n\n");
 }
 
@@ -453,6 +668,16 @@ int run (const std::vector<fs::path>& args)
         else if (a == "--short-peak") ok = value (0.0, 1000.0, set.shortCrest);
         else if (a == "--long-peak") ok = value (0.0, 1000.0, set.longCrest);
         else if (a == "--protect") ok = value (-100.0, 100.0, set.protect);
+        else if (a == "--range") ok = value (1.0, 60.0, set.range);
+        else if (a == "--range-time") ok = value (1.0, 60.0, set.rangeTime);
+        else if (a == "--range-from")
+        {
+            const auto which = i + 1 < args.size() ? shown (args[++i]) : std::string();
+            if (which == "quiet") set.rangeFromQuiet = 1.0;
+            else if (which == "loud") set.rangeFromQuiet = 0.0;
+            else if (which == "both") set.rangeFromQuiet = 0.5;
+            else ok = false;
+        }
         else if (a == "--mid-side") set.midSide = true;
         else if (a == "--release")
         {
@@ -474,14 +699,14 @@ int run (const std::vector<fs::path>& args)
     auto masterPath = prefix, deltaPath = prefix;
     masterPath += ".master.wav"; deltaPath += ".delta.wav";
 
-    Report rep; WavIn in;
-    if (const auto error = render (input, masterPath, deltaPath, set, rep, in); ! error.empty())
+    Report rep; WavIn in; Ride ride;
+    if (const auto error = process (input, masterPath, deltaPath, set, rep, in, ride); ! error.empty())
     {
         std::printf ("\n%s: %s\n\n", shown (input).c_str(), error.c_str());
         return 1;
     }
-    print (input, masterPath, deltaPath, set, rep, in);
-    return 0;
+    print (input, masterPath, deltaPath, set, rep, in, &ride);
+    return set.range > 0.0 && rep.rangeOut > set.range + 0.005 ? 3 : 0;
 }
 }
 
