@@ -91,6 +91,8 @@ struct Item
     juce::File file;
     std::shared_ptr<const Analysis> analysis;
     std::shared_ptr<const Result> result;        // null until rendered with the settings shown
+    juce::File master;                           // the last one written
+    uint64_t expected = 0;                       // from a project: what the file held then
 };
 
 /** The files of an album. */
@@ -123,6 +125,20 @@ public:
     void open (const juce::Array<juce::File>&);
     void open (const juce::File& f) { open (juce::Array<juce::File> (f)); }
     void process();
+
+    /** A project: the files, every setting, and what to write. */
+    static constexpr const char* kProject = ".oreades";
+    bool openProject (const juce::File&);
+    bool saveProject (const juce::File&);
+    juce::File projectFile() const { return project; }
+    bool hasUnsavedChanges() const { return project != juce::File() && ! items.empty() && savedState != state (project.getParentDirectory())->toString(); }
+    /** Goes on at once, or after asking about the changes of an open project. */
+    void leave (std::function<void()> then);
+    std::function<void()> onTitle;                // the project, or whether it is saved, has changed
+
+    void setBits (int b) { bits = b; settingsChanged(); }
+    void setFolder (const juce::File& f) { folder = f; settingsChanged(); }
+    void setWritesDelta (bool d) { wantDelta = d; settingsChanged(); }
     bool busy() const noexcept { return job != nullptr; }
     void poll();                                  // what the timer does: takes the work that is finished
     Settings settings() const;
@@ -136,7 +152,7 @@ public:
     const Item& item (int i) const { return items[(size_t) i]; }
     const Result* lastResult() const noexcept { return hasResult() ? items[(size_t) current].result.get() : nullptr; }
     double albumLoudness() const noexcept { return album; }
-    juce::File masterFile (int i = 0) const { return masterOf (items[(size_t) i].file); }
+    juce::File masterFile (int i = 0) const { return items[(size_t) i].master; }
     void chooseEvent (int row) { list.choose (row); }
     void chooseTrack (int);
     void togglePlay();
@@ -149,6 +165,7 @@ public:
     bool keyPressed (const juce::KeyPress&) override;
     bool isInterestedInFileDrag (const juce::StringArray&) override;
     void filesDropped (const juce::StringArray&, int, int) override;
+    void openAny (const juce::Array<juce::File>&);   // sounds, or a project
 
 private:
     struct Job
@@ -160,12 +177,23 @@ private:
         std::string error;
         std::vector<Item> items;                  // read, or to render
         std::vector<limiter::offline::Track> tracks;
-        Settings settings;
+        Settings settings, asked;                 // with the gain that was found; as they were set
+        bool reported = true;
         double album = -100.0;
     };
 
-    static juce::File masterOf (const juce::File& f) { return f.getSiblingFile (f.getFileNameWithoutExtension() + ".master.wav"); }
-    static juce::File deltaOf (const juce::File& f)  { return f.getSiblingFile (f.getFileNameWithoutExtension() + ".delta.wav"); }
+    std::unique_ptr<juce::XmlElement> state (const juce::File& from) const;
+    void restore (const juce::XmlElement&);
+    std::vector<std::pair<const char*, const juce::Slider*>> sliders() const;
+    void read (std::vector<Item>);
+    void putAway();                               // the files, and all that shows them
+    void keepSession() const;                     // so that nothing is lost when a window is closed
+    static juce::File sessionFile();
+    void projectMenu();
+    void saveAs (std::function<void()> then = {});
+    void save();
+    void outputMenu();
+    void showOutput();
     bool hasFile() const noexcept   { return current >= 0 && current < (int) items.size(); }
     bool hasResult() const noexcept { return hasFile() && items[(size_t) current].result != nullptr; }
     void timerCallback() override { poll(); }
@@ -202,7 +230,7 @@ private:
     bool byLoudness() const noexcept { return gainBy.index() == 1; }
     juce::Slider softness, spared, range;
     juce::Label releaseName;
-    juce::ToggleButton midSide, rangeOn, liftOn, writeDelta;
+    juce::ToggleButton midSide, rangeOn, liftOn;
     std::array<juce::Slider, 5> lift;             // most, under, strength, room, time
     Choices release { { "Steady", "Short", "Fitted" },
                       { "Holds the gain for as long as the sound is held, so that it does not breathe with the beats of a chord (organ, strings, choir). The steadiest, and the least loud: on a dense passage it takes about 1 to 1.5 LU more.",
@@ -212,7 +240,7 @@ private:
                         { "The loudness range is reduced by raising the quiet passages. The loud ones keep their level.",
                           "Half by raising the quiet passages, half by lowering the loud ones.",
                           "The loudness range is reduced by lowering the loud passages. The quiet ones keep their level." } };
-    juce::TextButton openButton { "Open..." }, audioButton { "Audio..." }, processButton { "Process" }, suggestButton { "Suggest" };
+    juce::TextButton outputButton, projectButton { "Project" }, openButton { "Open..." }, audioButton { "Audio..." }, processButton { "Process" }, suggestButton { "Suggest" };
     juce::Label fileLabel, status, estimate;
     juce::Rectangle<int> figures, side;           // drawn in the sky; the ground of the lists
     double progressShown = 0.0;
@@ -232,7 +260,13 @@ private:
 
     juce::TooltipWindow tooltips { this, 600 };
     std::unique_ptr<juce::FileChooser> chooser;
+    std::unique_ptr<juce::AlertWindow> question;
     int current = -1;
+    int bits = 32;                                // of the masters
+    bool wantDelta = false;
+    juce::File folder;                            // where they go; none: next to each file
+    juce::File project;
+    juce::String savedState, projectNote;
     limiter::offline::Ride planned;               // the ride the settings ask for, on the track shown
     const Analysis* plannedFor = nullptr;
     std::array<double, 8> plannedWith {};

@@ -13,6 +13,8 @@ Au même endroit, `Oreades-File-Limiter-Windows` contient `Oreades File Limiter.
 
 La fenêtre est un paysage : la musique y forme une chaîne de montagnes, les graves à gauche, les aigus à droite, l'instant présent devant et les secondes passées au loin. En orange, ce que le limiteur retire de chaque crête ; cette hauteur est agrandie pour rester lisible, l'étiquette donne la valeur exacte et la fréquence.
 
+La bande sous le paysage garde la dernière minute. Du haut : ce que le limiteur a pris (en orange par les bandes, en jaune sur tout le signal, en violet par l'écrêteur). Du bas : les crêtes de sortie. La ligne verte est la remontée des passages faibles. En survolant la bande, on lit les valeurs de cet instant.
+
 Trois réglages sont au sol : **Gain**, **Raise quiet passages** et **Selectivity**. Le plafond, **Ceiling**, se tire à la souris sur les crêtes de sortie, à droite ; un double-clic permet de le taper. Le reste est dans **Advanced**, en trois groupes dans l'ordre du signal : la remontée, l'écrêtage, le limiteur.
 
 Le soleil ou la lune, en haut à droite, passe de la lumière du matin à celle du crépuscule. Le choix vaut pour le plugin et pour l'application, et il est gardé d'une session à l'autre. Un clic sur les mesures les remet à zéro.
@@ -119,7 +121,7 @@ Répartir la réduction selon le masquage (la donner aux bandes que leurs voisin
 
 1. **Open...** ou glisser un ou plusieurs fichiers dans la fenêtre. Chaque fichier est lu une fois : forme d'onde, crête vraie, sonie intégrée, plage de sonie. Une proposition de gain et de plafond s'affiche ; **Suggest** la prend.
 2. Les deux lignes orange sont le plafond. Ce qui les dépasse, en orange, est ce que le limiteur aura à traiter ; cela bouge avec **Gain** et **Ceiling**, sans rien calculer. Sous les chiffres, une phrase dit combien de crêtes dépassent, pendant combien de temps, et de combien.
-3. **Process** écrit le master à côté du fichier (`nom.master.wav`), avec un rapport en texte (`nom.master.txt`) qui contient les réglages, les chiffres et la liste complète des interventions. **Delta file** écrit aussi ce qui a été retiré.
+3. **Process** écrit le master (`nom.master.wav`), avec un rapport en texte (`nom.master.txt`) qui contient les réglages, les chiffres et la liste complète des interventions. Le bouton à sa gauche dit ce qui sera écrit, et où (voir **Livrer**).
 4. Le master se dessine par-dessus le fichier, et en dessous ce que chaque étage a retiré. La liste à droite donne chaque intervention : instant, durée, dépassement, et ce qu'ont pris l'écrêteur, les bandes (avec leur fréquence) et l'étage large bande. Un clic sur une ligne y amène la forme d'onde ; un clic sur un titre de colonne trie.
 5. **Limit loudness range** applique la plage de sonie cible décrite plus bas.
 
@@ -155,6 +157,22 @@ Avec **Limit loudness range**, les deux se suivent : d'abord les passages faible
 
 **Blind test** : X est l'original ou le master, tiré au sort. On écoute A, B et X, on dit lequel est X, et on recommence. À la fin, l'application dit combien de fois le hasard ferait aussi bien : à 5 % ou moins, la différence s'entend.
 
+### Livrer
+
+Le bouton à gauche de **Process** choisit le format, le dossier, et si le delta est écrit aussi.
+
+- **Format** : 32 bits flottant, 24 ou 16 bits. En 24 et 16 bits, un dither triangulaire est ajouté. Là où le fichier n'a besoin de rien (même gain, pas plus de bits, limiteur au repos), les échantillons sont copiés tels quels, sans dither. Les chiffres du rapport sont ceux du fichier livré. Le delta reste en 32 bits flottant.
+- **Dossier** : à côté de chaque fichier, ou un dossier choisi.
+- **Rien n'est jamais écrasé** : un nouveau rendu s'appelle `nom.master 2.wav`, et toutes les pistes d'un album prennent le même numéro. Un rendu annulé ou interrompu ne laisse pas de fichier incomplet.
+
+La fréquence d'échantillonnage reste celle du fichier.
+
+### Projet
+
+**Project** enregistre dans un fichier `.oreades` la liste des fichiers, tous les réglages et le choix de livraison (Ctrl+S). En le rouvrant, **Process** refait le même master au bit près, avec la même version de l'application ; si la version a changé, elle le dit. Elle dit aussi si un fichier est introuvable ou n'est plus celui d'alors. Le projet retrouve ses fichiers si l'on déplace le dossier entier.
+
+Sans projet, rien n'est perdu non plus : **Back to the last session** rouvre ce qui était à l'écran avant la fermeture.
+
 ### Album
 
 Plusieurs fichiers forment un album, dans l'ordre de leurs noms. Tous reçoivent le même gain et les mêmes réglages : les écarts entre les pistes restent ceux des mixages. Avec **By loudness**, la sonie demandée est celle de l'album entier. **Limit loudness range** s'applique à chaque piste séparément. Un master n'est jamais écrit par-dessus un fichier de l'album.
@@ -165,7 +183,7 @@ Plusieurs fichiers forment un album, dans l'ordre de leurs noms. Tous reçoivent
 
 `--release steady`, `short` ou `fitted` choisit le retour. `--short-peak 1 --long-peak 3.5` change les deux durées de l'écrêteur, en millisecondes, pour les essayer à l'oreille.
 
-Écrit `file.master.wav` et `file.delta.wav` à côté du fichier (master + delta = le fichier avec son gain), et affiche la crête vraie et la sonie avant et après, la sonie prise par le limiteur, la part d'échantillons modifiés, le niveau de ce qui est retiré et la réduction la plus forte. Fichiers mono ou stéréo, 16, 24 ou 32 bits, RF64 compris. Sortie en 32 bits flottant, ou en 24 bits sans dither avec `--24`. Sans réglage, la commande affiche la liste complète.
+Écrit `file.master.wav` et `file.delta.wav` à côté du fichier (master + delta = le fichier avec son gain), et affiche la crête vraie et la sonie avant et après, la sonie prise par le limiteur, la part d'échantillons modifiés, le niveau de ce qui est retiré et la réduction la plus forte. Fichiers mono ou stéréo, 16, 24 ou 32 bits, RF64 compris. Sortie en 32 bits flottant, ou avec dither en `--bits 24` ou `--bits 16`. `--folder` choisit le dossier. Un rendu précédent n'est pas écrasé, sauf avec `--overwrite`. Sans réglage, la commande affiche la liste complète.
 
 ### Plage de sonie (LRA)
 

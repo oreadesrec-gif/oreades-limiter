@@ -290,6 +290,102 @@ void PeakView::paint (juce::Graphics& g)
 }
 
 //==============================================================================
+HistoryView::HistoryView()
+{
+    setTooltip ("The last minute. From the top: what the limiter took, in orange by the bands, in yellow on the whole signal, in violet by the clip. At the bottom, the peaks that came out. The green line is the gain given to quiet passages.");
+}
+
+void HistoryView::add (const Moment& m, double now)
+{
+    gathered.selective = juce::jmax (gathered.selective, m.selective);
+    gathered.wide = juce::jmax (gathered.wide, m.wide);
+    gathered.clip = juce::jmax (gathered.clip, m.clip);
+    gathered.out = juce::jmax (gathered.out, m.out);
+    gathered.raised = m.raised;
+    if (last <= 0.0 || now - last > 1.0) last = now - 1.01 * kEvery;   // it starts, or starts again: the time between is not drawn
+    if (now - last < kEvery) return;
+    for (; now - last >= kEvery; last += kEvery) { moments[(size_t) pos] = gathered; pos = (pos + 1) % kPoints; }
+    gathered = {};
+    repaint();
+}
+
+const HistoryView::Moment& HistoryView::ago (double seconds) const
+{
+    return moments[(size_t) ((pos + kPoints - 1 - juce::jlimit (0, kPoints - 1, (int) (seconds / kEvery))) % kPoints)];
+}
+
+void HistoryView::paint (juce::Graphics& g)
+{
+    const auto& ink = ground();
+    const float w = (float) getWidth(), h = (float) getHeight();
+    const float scale = juce::jlimit (1.0f, 2.0f, g.getInternalContext().getPhysicalPixelScaleFactor());
+    const int pw = juce::jmax (1, juce::roundToInt (w * scale)), ph = juce::jmax (1, juce::roundToInt (h * scale));
+    if (picture.getWidth() != pw || picture.getHeight() != ph) picture = juce::Image (juce::Image::ARGB, pw, ph, true, juce::SoftwareImageType());
+
+    // Written pixel by pixel: ten times lighter than as many small rectangles.
+    juce::Path gain;
+    {
+        const auto field = ground().bg.overlaidWith (ink.field);
+        const auto solid = [&field] (juce::Colour c) { return field.overlaidWith (c).getPixelARGB(); };
+        const auto back = solid ({}), peak = solid (ink.dim.withMultipliedAlpha (0.35f)), violet = solid (ink.clipped), orange = solid (ink.cut), yellow = solid (ink.wide);
+        juce::Image::BitmapData to (picture, juce::Image::BitmapData::writeOnly);
+        bool drawing = false;
+        for (int x = 0; x < pw; ++x)
+        {
+            // every moment under this column counts: a short peak must not fall between two
+            const int from = x * kPoints / pw, end = juce::jmax (from + 1, (x + 1) * kPoints / pw);
+            Moment m;
+            for (int i = from; i < end; ++i)
+            {
+                const auto& n = moments[(size_t) ((pos + i) % kPoints)];
+                m.selective = juce::jmax (m.selective, n.selective); m.wide = juce::jmax (m.wide, n.wide); m.clip = juce::jmax (m.clip, n.clip);
+                m.out = juce::jmax (m.out, n.out); m.raised = n.raised;
+            }
+            const auto deep = [ph] (float dB) { return juce::roundToInt ((float) ph * juce::jlimit (0.0f, 1.0f, dB / kDeep)); };
+            const int a = deep (m.clip), b = deep (m.clip + m.selective), c = deep (m.clip + m.selective + m.wide);
+            const int top = ph - juce::roundToInt ((float) ph * 0.8f * juce::jlimit (0.0f, 1.0f, (m.out + 40.0f) / 40.0f));
+            for (int y = 0; y < ph; ++y)
+                reinterpret_cast<juce::PixelARGB*> (to.getPixelPointer (x, y))->set (y < a ? violet : y < b ? orange : y < c ? yellow : y >= top ? peak : back);
+            if (riding && m.out > -99.0f)
+            {
+                const float px = (float) x / scale, y = h - 2.0f - (h - 4.0f) * juce::jlimit (0.0f, 1.0f, m.raised / kRaise);
+                if (drawing) gain.lineTo (px, y); else gain.startNewSubPath (px, y);
+                drawing = true;
+            }
+            else drawing = false;
+        }
+    }
+    juce::Graphics::ScopedSaveState clipped (g);
+    juce::Path frame;
+    frame.addRoundedRectangle (getLocalBounds().toFloat(), 6.0f);
+    g.reduceClipRegion (frame);
+    g.drawImage (picture, getLocalBounds().toFloat());
+    g.setColour (ink.raised);  g.strokePath (gain, juce::PathStrokeType (1.6f));
+
+    if (pointed < 0.0f) return;
+    const double seconds = juce::jlimit (0.0, kSpan, (1.0 - (double) pointed / w) * kSpan);
+    const auto& m = ago (seconds);
+    juce::String text = juce::String (juce::roundToInt (seconds)) + " s ago: ";
+    if (m.out <= -99.0f) text << "nothing";
+    else
+    {
+        text << number (-(m.selective + m.wide)) << " dB";
+        if (m.clip > 0.05f) text << ", clip " << number (-m.clip) << " dB";
+        if (riding) text << ", raised " << number (m.raised) << " dB";
+        text << ", peak " << number (m.out) << " dB";
+    }
+    const auto f = font (12.0f, 600);
+    const float tw = widthOf (f, text) + 18.0f, tx = pointed + 10.0f + tw > w ? pointed - 10.0f - tw : pointed + 10.0f;
+    g.setColour (ink.text);
+    g.fillRect (pointed, 0.0f, 1.0f, h);
+    g.setColour (ink.bg.withAlpha (0.92f));
+    g.fillRoundedRectangle (tx, h * 0.5f - 11.0f, tw, 22.0f, 11.0f);
+    g.setColour (ink.text);
+    g.setFont (f);
+    g.drawText (text, juce::Rectangle<float> (tx, h * 0.5f - 11.0f, tw, 22.0f), juce::Justification::centred);
+}
+
+//==============================================================================
 LimiterEditor::LimiterEditor (LimiterProcessor& p)
     : AudioProcessorEditor (p), processor (p), relief (p), readings (p), peaks (p),
       listen ({ "Master", "Original", "Delta" }, { "The final result", "The input signal, without the gain or the limiter", "Only what the limiter removes" }, true),
@@ -302,6 +398,7 @@ LimiterEditor::LimiterEditor (LimiterProcessor& p)
 {
     setLookAndFeel (&groundLook);
     addAndMakeVisible (relief);
+    addAndMakeVisible (history);
     for (auto* c : std::initializer_list<juce::Component*> { &readings, &peaks, &listen, &slots, &presets, &equal, &light })
     {
         c->setLookAndFeel (&skyLook);
@@ -411,7 +508,7 @@ void LimiterEditor::showAdvanced (bool on)
     for (auto* c : std::initializer_list<juce::Component*> { &lift[0].slider, &lift[1].slider, &lift[2].slider, &lift[3].slider, &clip.slider, &softness.slider,
                                                              &spared.slider, &midSide, &releaseName, &release }) c->setVisible (on);
     const int height = getHeight() + (change ? (on ? kAdvanced : -kAdvanced) : 0);
-    setResizeLimits (980, 544 + extra, 2000, 1300 + extra);
+    setResizeLimits (980, 570 + extra, 2000, 1300 + extra);
     setSize (getWidth(), height);
     resized();
     repaint();
@@ -464,7 +561,10 @@ void LimiterEditor::savePreset()
 void LimiterEditor::refresh()
 {
     relief.refresh();
-    readings.notePeak (peaks.refresh());
+    const float peak = peaks.refresh();
+    readings.notePeak (peak);
+    history.set (processor.riding());
+    if (relief.playing()) history.add ({ relief.selectiveDb(), relief.wideDb(), relief.clipDb(), processor.riding() ? processor.rider.gain() : 0.0f, peak }, juce::Time::getMillisecondCounterHiRes() * 0.001);
     readings.refresh (relief.selectiveDb() + relief.wideDb(), relief.clipDb());
     if (slots.index() != processor.slot) slots.setIndex (processor.slot);
 
@@ -546,6 +646,8 @@ void LimiterEditor::resized()
     controls.removeFromLeft (gap);
     selectivity.setBounds (controls);
     liftOn.setBounds (raise.getRight() - 34, raise.getY() - 1, 34, 20);
+    r.removeFromBottom (16);
+    history.setBounds (r.removeFromBottom (kHistory).reduced (side, 0));
 
     relief.setBounds (r);
 

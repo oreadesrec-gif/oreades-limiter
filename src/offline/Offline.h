@@ -13,8 +13,10 @@ struct Settings
     double range = 0.0, rangeFromQuiet = 1.0, rangeTime = 6.0;   // loudness range wanted (0: as it is), share taken by raising the quiet, seconds a move takes
     double lift = 0.0, liftBelow = -28.0, liftStrength = 50.0, liftFloor = -55.0, liftTime = 6.0;   // raising the quiet passages: dB at most (0: off), LUFS under which it starts, % of the distance, LUFS under which the gain is only held, seconds a move takes
     double loudness = 0.0;   // integrated loudness wanted, LUFS, all the files taken together (0: the gain is used as it is)
-    bool midSide = false, as24 = false;
+    bool midSide = false;
+    int bits = 32;         // of the master: 32 (float), 24 or 16, both dithered
     int returnStyle = 1;   // a ReleaseState::Return
+    bool operator== (const Settings&) const = default;
 };
 
 /** What a file holds, read once: enough to draw it, to know its loudness and to
@@ -25,6 +27,7 @@ struct Analysis
     int channels = 0, bits = 0;
     bool isFloat = false;
     uint64_t frames = 0;
+    uint64_t fingerprint = 0;        // of the samples: to know the same file again
 
     int bucket = 48;                 // frames in each point of the picture: a millisecond
     std::vector<float> low, high;    // lowest and highest sample of either channel in each point
@@ -75,6 +78,7 @@ struct Result
     double removedDb = -200.0;  // level of what was removed, next to the master
     double clip = 0.0, bands = 0.0, sides = 0.0, wide = 0.0, bandHz = 0.0;   // deepest reductions, dB
     bool sideMost = false;
+    bool dithered = false;      // false: every sample is written as it was worked out, or as it was in the file
     double speed = 0.0;         // times real time
 
     Ride ride;
@@ -103,6 +107,9 @@ struct Estimate
     double highest = -100.0;               // highest sample, dB over the ceiling
 };
 
+/** Whether this file is written as it is, bit for bit, where nothing touches it. */
+bool copies (const Analysis&, const Settings&, bool ridden);
+
 std::string analyse (const fs::path& input, Analysis&, Progress* = nullptr);
 Estimate estimate (const Analysis&, double gainDb, double ceilingDb, const Ride* = nullptr);
 
@@ -120,15 +127,21 @@ std::string process (const fs::path& input, const fs::path& master, const fs::pa
 /** One file of an album. */
 struct Track
 {
-    fs::path input, master, delta;   // `delta` may be empty
+    fs::path input, master, delta, report;   // `delta` may be empty
     const Analysis* file = nullptr;
     Result result;
 };
 
+/** Names what will be written for each file: next to it, or in `folder`. Nothing
+    is ever written over: if one of the files is already there, all the tracks
+    take the next number ("name.master 2.wav"), so that an album keeps together. */
+void nameOutputs (std::vector<Track>&, const fs::path& folder, bool wantDelta, bool overwrite = false);
+
 /** Renders the files of an album with the same settings and the same gain, so
     that the levels between them stay those of the mixes. With a loudness to
     reach, that one gain is looked for, by rendering and measuring, and left in
-    `set.gain`. Several files at a time. */
+    `set.gain`. Several files at a time. If it fails or is cancelled, no half
+    of a master stays on the disk. */
 std::string processAlbum (std::vector<Track>&, Settings& set, double& albumLoudness, Progress* = nullptr);
 
 /** Integrated loudness of several files as if they were one programme. */

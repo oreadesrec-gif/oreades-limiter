@@ -64,7 +64,7 @@ int main (int argc, char** argv)
         top = juce::jmax (top, b.getMagnitude (0, 512) * juce::Decibels::decibelsToGain (4.0f));
         p.processBlock (b, midi);
         out = juce::jmax (out, b.getMagnitude (0, 512));
-        if (i % 3 == 0) editor->refresh();
+        if (i % 3 == 0) { editor->refresh(); if (argc > 1) juce::Thread::sleep (8); }   // time passes: the history has something to show
         if (i == 1209 && argc > 1)
         {
             const auto picture = [&] (const juce::String& name)
@@ -83,11 +83,27 @@ int main (int argc, char** argv)
             picture ("-advanced");
             const auto size = editor->getLocalBounds();
             editor->setMorning (false);
-            editor->setSize (980, 544 + 138);   // as small as it goes
+            editor->setSize (980, 570 + 138);   // as small as it goes
             picture ("-small");
             editor->setSize (size.getWidth(), size.getHeight());
             editor->showAdvanced (false);
         }
+    }
+    {
+        // The last minute: a short event is still there, at its place, and a pause is not drawn.
+        HistoryView h;
+        double now = 100.0;
+        h.setSize (1024, 46);
+        for (int i = 0; i < 1800; ++i, now += 1.0 / 30.0) h.add ({ 2.0f + (float) (i % 7), 1.0f, 1.0f, 0.0f, -6.0f }, now);
+        juce::Image canvas (juce::Image::ARGB, 1536, 69, true, juce::SoftwareImageType());
+        const double begin = juce::Time::getMillisecondCounterHiRes();
+        for (int i = 0; i < 200; ++i) { juce::Graphics g (canvas); g.addTransform (juce::AffineTransform::scale (1.5f)); h.paint (g); }
+        std::printf ("      the history, full: %.2f ms to draw\n", (juce::Time::getMillisecondCounterHiRes() - begin) / 200.0);
+        for (int i = 0; i < 1800; ++i, now += 1.0 / 30.0) h.add ({ i == 900 ? 3.0f : 0.0f, 0.0f, 0.0f, 0.0f, -10.0f }, now);
+        float most = 0.0f; double when = 0.0;
+        for (double s = 0.0; s < 60.0; s += 0.05) if (h.ago (s).selective > most) { most = h.ago (s).selective; when = s; }
+        h.add ({ 1.0f, 0.0f, 0.0f, 0.0f, -10.0f }, now + 500.0);
+        check (most == 3.0f && std::abs (when - 30.0) < 0.2 && h.ago (0.0).selective == 1.0f && h.ago (0.1).out == -10.0f, "the history keeps a short event at its place for a minute, and skips the pauses");
     }
     std::printf ("      driven to %.1f dB, out at %.2f dB\n", juce::Decibels::gainToDecibels (top), juce::Decibels::gainToDecibels (out));
     check (top > 1.0f && out <= juce::Decibels::decibelsToGain (-1.0f) + 1.0e-6f, "the ceiling holds");

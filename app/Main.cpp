@@ -15,10 +15,15 @@ public:
         for (const auto& a : juce::JUCEApplication::getCommandLineParameterArray())
             if (const auto f = juce::File::getCurrentWorkingDirectory().getChildFile (a.unquoted()); f.existsAsFile()) given.add (f);
         if (! given.isEmpty())
-            if (auto* content = dynamic_cast<app::FileComponent*> (window->getContentComponent())) content->open (given);
+            if (auto* content = dynamic_cast<app::FileComponent*> (window->getContentComponent())) content->openAny (given);
     }
     void shutdown() override { window = nullptr; }
-    void systemRequestedQuit() override { quit(); }
+    void systemRequestedQuit() override
+    {
+        if (window != nullptr)
+            if (auto* content = dynamic_cast<app::FileComponent*> (window->getContentComponent())) { content->leave ([] { quit(); }); return; }
+        quit();
+    }
 
 private:
     struct Window : juce::DocumentWindow
@@ -26,7 +31,13 @@ private:
         explicit Window (const juce::String& name) : DocumentWindow (name, ui::groundColour(), DocumentWindow::allButtons)
         {
             setUsingNativeTitleBar (true);
-            setContentOwned (new app::FileComponent(), true);
+            auto* content = new app::FileComponent();
+            setContentOwned (content, true);
+            content->onTitle = [this, content, name]
+            {
+                const auto project = content->projectFile();
+                setName (project == juce::File() ? name : project.getFileNameWithoutExtension() + (content->hasUnsavedChanges() ? "* - " : " - ") + name);
+            };
             setResizable (true, true);
             setResizeLimits (1240, 780, 4000, 3000);
             centreWithSize (getWidth(), getHeight());

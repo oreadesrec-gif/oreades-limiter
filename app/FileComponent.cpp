@@ -18,6 +18,15 @@ offline::fs::path toPath (const juce::File& f)
    #endif
 }
 
+juce::File toFile (const offline::fs::path& p)
+{
+   #ifdef _WIN32
+    return juce::File (juce::String (p.wstring().c_str()));
+   #else
+    return juce::File (juce::String::fromUTF8 (p.string().c_str()));
+   #endif
+}
+
 juce::String dbText (double v, int decimals = 1) { return v <= -99.0 ? utf8 ("\xe2\x80\x93") : number ((float) v, decimals); }
 juce::String reduction (float dB) { return dB < 0.005f ? utf8 ("\xe2\x80\x93") : number (dB) + " dB"; }
 juce::String hz (float f) { return f < 1000.0f ? juce::String (juce::roundToInt (f / 10.0f) * 10) + " Hz" : number (f / 1000.0f) + " kHz"; }
@@ -481,7 +490,7 @@ void TrackList::paintListBoxItem (int row, juce::Graphics& g, int width, int hei
 FileComponent::FileComponent (bool withAudio) : audioWanted (withAudio)
 {
     setLookAndFeel (&groundLook);
-    for (auto* c : std::initializer_list<juce::Component*> { &openButton, &audioButton, &light, &fileLabel, &estimate }) c->setLookAndFeel (&skyLook);
+    for (auto* c : std::initializer_list<juce::Component*> { &openButton, &projectButton, &audioButton, &light, &fileLabel, &estimate }) c->setLookAndFeel (&skyLook);
     setWantsKeyboardFocus (true);
     light.onClick = [this] { setMorning (! isMorning()); };
     addAndMakeVisible (light);
@@ -585,15 +594,15 @@ FileComponent::FileComponent (bool withAudio) : audioWanted (withAudio)
     }
     liftOn.setButtonText ("Raise quiet passages");
     liftOn.setTooltip ("A slow gain ahead of the limiter that raises the quiet passages and leaves the loud ones untouched. The curve is drawn above the waveform as you set it.");
-    writeDelta.setButtonText ("Delta file");
-    writeDelta.setTooltip ("Also writes what the limiter removed, as a file next to the master: master + delta = the file with its gain.");
-    for (auto* b : { &midSide, &rangeOn, &liftOn, &writeDelta })
+    for (auto* b : { &midSide, &rangeOn, &liftOn })
     {
         b->onClick = [this] { settingsChanged(); };
         addAndMakeVisible (b);
     }
 
     openButton.onClick = [this] { choose(); };
+    projectButton.onClick = [this] { projectMenu(); };
+    outputButton.onClick = [this] { outputMenu(); };
     processButton.onClick = [this] { process(); };
     suggestButton.onClick = [this] { takeSuggestion(); };
     audioButton.onClick = [this] { chooseAudio(); };
@@ -603,16 +612,18 @@ FileComponent::FileComponent (bool withAudio) : audioWanted (withAudio)
     saysOriginal.onClick = [this] { answer (false); };
     saysMaster.onClick = [this] { answer (true); };
     openButton.setTooltip ("One WAV file, or several for an album.");
+    projectButton.setTooltip ("Saves the files, every setting and what is written, to take the work up again or make the same master later.");
+    outputButton.setTooltip ("The format of the masters, where they are written, and whether what the limiter removed is written too. Nothing is ever written over: new masters are numbered.");
     audioButton.setTooltip ("The audio output used for listening.");
     suggestButton.setTooltip ("Sets the gain and the ceiling to a place to start from: the most gain at which no peak is more than 3 dB over the ceiling, and the file is over it for less than half a percent of its length. The ceiling is -1 dBTP, or -2 when the master would be louder than -14 LUFS.");
     blindButton.setTooltip ("X is the original or the master, drawn at random. Say which, as many times as you like: the score tells whether the difference can be heard.");
-    processButton.setTooltip ("Renders the master next to each file, with a report of what the limiter did.");
-    for (auto* b : { &openButton, &audioButton, &processButton, &suggestButton, &playButton, &blindButton, &saysOriginal, &saysMaster, &endTest })
+    processButton.setTooltip ("Renders the masters, each with a report of what the limiter did.");
+    for (auto* b : { &openButton, &projectButton, &outputButton, &audioButton, &processButton, &suggestButton, &playButton, &blindButton, &saysOriginal, &saysMaster, &endTest })
     {
         b->setWantsKeyboardFocus (false);
         addAndMakeVisible (b);
     }
-    for (auto* b : { &openButton, &audioButton }) b->getProperties().set ("quiet", true);
+    for (auto* b : { &openButton, &projectButton, &audioButton }) b->getProperties().set ("quiet", true);
 
     const auto plain = [this] (juce::Label& l, float size, int weight, juce::Justification j)
     {
@@ -653,6 +664,7 @@ FileComponent::FileComponent (bool withAudio) : audioWanted (withAudio)
 
 FileComponent::~FileComponent()
 {
+    keepSession();
     stopTimer();
     devices.removeAudioCallback (&player);
     devices.closeAudioDevice();
@@ -692,6 +704,7 @@ void FileComponent::stopJob()
 Settings FileComponent::settings() const
 {
     Settings s;
+    s.bits = bits;
     s.gain = knobs[0].slider.getValue();
     s.clip = knobs[1].slider.getValue();
     s.ceiling = knobs[2].slider.getValue();
@@ -794,6 +807,8 @@ void FileComponent::settingsChanged()
         status.setText ("Settings changed: press Process to render again.", juce::dontSendNotification);
     }
     showFigures();
+    showOutput();
+    if (onTitle) onTitle();
 }
 
 void FileComponent::showFigures()
@@ -857,7 +872,7 @@ void FileComponent::showTrack (bool keepPlace)
         s.originalLoudness = a->integrated;
         if (r != nullptr)
         {
-            s.master = toPath (masterOf (it.file));
+            s.master = toPath (it.master);
             s.gainDb = settings().gain;
             s.ride = r->ride;
             s.masterLoudness = r->lufsOut;
@@ -1012,6 +1027,9 @@ void FileComponent::chooseAudio()
 
 bool FileComponent::keyPressed (const juce::KeyPress& k)
 {
+    if (k == juce::KeyPress ('s', juce::ModifierKeys::commandModifier, 0)) { save(); return true; }
+    if (k == juce::KeyPress ('s', juce::ModifierKeys::commandModifier | juce::ModifierKeys::shiftModifier, 0)) { saveAs(); return true; }
+    if (k == juce::KeyPress ('o', juce::ModifierKeys::commandModifier, 0)) { choose(); return true; }
     if (k == juce::KeyPress::spaceKey) { togglePlay(); return true; }
     const int which = k.getTextCharacter() - '1';
     if (which < 0 || which > 2 || ! player.hasMaster()) return false;
@@ -1023,26 +1041,58 @@ bool FileComponent::keyPressed (const juce::KeyPress& k)
 //==============================================================================
 void FileComponent::choose()
 {
-    chooser = std::make_unique<juce::FileChooser> ("Open WAV files", hasFile() ? items[(size_t) current].file.getParentDirectory() : juce::File(), "*.wav");
+    chooser = std::make_unique<juce::FileChooser> ("Open WAV files, or a project", hasFile() ? items[(size_t) current].file.getParentDirectory() : juce::File(), juce::String ("*.wav;*") + kProject);
     chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::canSelectMultipleItems,
-                          [this] (const juce::FileChooser& c) { if (! c.getResults().isEmpty()) open (c.getResults()); });
+                          [this] (const juce::FileChooser& c) { if (! c.getResults().isEmpty()) leave ([this, files = c.getResults()] { openAny (files); }); });
 }
 
 bool FileComponent::isInterestedInFileDrag (const juce::StringArray& files)
 {
-    for (const auto& f : files) if (f.endsWithIgnoreCase (".wav")) return true;
+    for (const auto& f : files) if (f.endsWithIgnoreCase (".wav") || f.endsWithIgnoreCase (kProject)) return true;
     return false;
 }
 
 void FileComponent::filesDropped (const juce::StringArray& files, int, int)
 {
-    juce::Array<juce::File> wavs;
-    for (const auto& f : files) if (f.endsWithIgnoreCase (".wav")) wavs.add (juce::File (f));
-    if (! wavs.isEmpty()) open (wavs);
+    juce::Array<juce::File> known;
+    for (const auto& f : files) if (f.endsWithIgnoreCase (".wav") || f.endsWithIgnoreCase (kProject)) known.add (juce::File (f));
+    if (! known.isEmpty()) leave ([this, known] { openAny (known); });
+}
+
+void FileComponent::openAny (const juce::Array<juce::File>& files)
+{
+    juce::Array<juce::File> sounds;
+    for (const auto& f : files) if (! f.hasFileExtension (kProject)) sounds.add (f);
+    if (! sounds.isEmpty()) open (sounds);           // a whole folder dropped: its sounds
+    else if (! files.isEmpty()) openProject (files[0]);
 }
 
 /** Several files are an album, in the order of their names. */
 void FileComponent::open (const juce::Array<juce::File>& given)
+{
+    keepSession();
+    project = juce::File();
+    projectNote = {};
+
+    juce::Array<juce::File> files;   // without the results of the others, when a whole folder is dropped
+    for (const auto& f : given)
+    {
+        bool made = false;
+        for (const auto& g : given)
+            for (const auto* what : { ".master", ".delta" })
+                made |= f != g && f.getParentDirectory() == g.getParentDirectory()
+                        && f.getFileNameWithoutExtension().startsWith (g.getFileNameWithoutExtension() + what)
+                        && f.getFileNameWithoutExtension().fromFirstOccurrenceOf (g.getFileNameWithoutExtension() + what, false, false).containsOnly (" 0123456789");
+        if (! made) files.add (f);
+    }
+    struct ByName { static int compareElements (const juce::File& a, const juce::File& b) { return a.getFileNameWithoutExtension().compareNatural (b.getFileNameWithoutExtension()); } } byName;
+    files.sort (byName);
+    std::vector<Item> wanted;
+    for (const auto& f : files) { Item it; it.file = f; wanted.push_back (std::move (it)); }
+    read (std::move (wanted));
+}
+
+void FileComponent::putAway()
 {
     if (testing) startBlindTest (false);
     stopJob();
@@ -1053,25 +1103,21 @@ void FileComponent::open (const juce::Array<juce::File>& given)
     wave.setResult (nullptr);
     wave.setFile (nullptr);
     list.setEvents ({}, false);
+}
 
-    juce::Array<juce::File> files;   // without the results of the others, when a whole folder is dropped
-    for (const auto& f : given)
-    {
-        bool made = false;
-        for (const auto& g : given) made |= f == masterOf (g) || f == deltaOf (g);
-        if (! made) files.add (f);
-    }
-    struct ByName { static int compareElements (const juce::File& a, const juce::File& b) { return a.getFileNameWithoutExtension().compareNatural (b.getFileNameWithoutExtension()); } } byName;
-    files.sort (byName);
-    fileLabel.setText (files.size() == 1 ? files[0].getFileName() : juce::String (files.size()) + " files", juce::dontSendNotification);
+void FileComponent::read (std::vector<Item> files)
+{
+    putAway();
+    fileLabel.setText (files.size() == 1 ? files[0].file.getFileName() : juce::String ((int) files.size()) + " files", juce::dontSendNotification);
     status.setText (files.size() == 1 ? "Reading the file..." : "Reading the files...", juce::dontSendNotification);
 
     job = std::make_unique<Job>();
-    for (const auto& f : files) job->items.push_back ({ f, nullptr, nullptr });
+    job->items = std::move (files);
     progress.setVisible (true);
     showTransport();
     showFigures();
     resized();
+    if (onTitle) onTitle();
     job->thread = std::thread ([j = job.get()]
     {
         for (auto& it : j->items)
@@ -1089,25 +1135,31 @@ void FileComponent::open (const juce::Array<juce::File>& given)
 void FileComponent::process()
 {
     if (items.empty() || job != nullptr) return;
+    if (folder != juce::File() && ! folder.isDirectory())
+    {
+        status.setText ("The folder for the masters is not there: " + folder.getFullPathName(), juce::dontSendNotification);
+        return;
+    }
+    keepSession();
     if (testing) startBlindTest (false);
     for (auto& it : items) it.result = nullptr;
     album = -100.0;
-    showTrack (true);       // lets go of the masters: they are about to be written again
+    showTrack (true);
     status.setText (byLoudness() ? "Looking for the gain, by rendering and measuring..." : "Processing...", juce::dontSendNotification);
 
     job = std::make_unique<Job>();
     job->rendering = true;
-    job->settings = settings();
-    job->items = items;
+    job->settings = job->asked = settings();
     for (const auto& it : items)
     {
         offline::Track t;
         t.input = toPath (it.file);
-        t.master = toPath (masterOf (it.file));
-        if (writeDelta.getToggleState()) t.delta = toPath (deltaOf (it.file));
         t.file = it.analysis.get();
         job->tracks.push_back (std::move (t));
     }
+    offline::nameOutputs (job->tracks, folder != juce::File() ? toPath (folder) : offline::fs::path(), wantDelta);
+    for (size_t i = 0; i < items.size(); ++i) items[i].master = toFile (job->tracks[i].master);
+    job->items = items;
     progress.setVisible (true);
     showFigures();
     job->thread = std::thread ([j = job.get()]
@@ -1120,7 +1172,8 @@ void FileComponent::process()
                 auto text = offline::describe (j->items[i].file.getFileName().toStdString(), offline::shown (t.master.filename()), t.delta.empty() ? std::string() : offline::shown (t.delta.filename()),
                                                j->settings, *t.file, t.result, 1000000);
                 if (j->tracks.size() > 1) text += "  album      : track " + std::to_string (i + 1) + " of " + std::to_string (j->tracks.size()) + ", " + offline::num (j->album) + " LUFS integrated over the album\n\n";
-                masterOf (j->items[i].file).withFileExtension ("txt").replaceWithText (juce::String::fromUTF8 (text.c_str()));
+                text += "  made with  : Oreades File Limiter " OREADES_VERSION "\n\n";
+                j->reported &= toFile (t.report).replaceWithText (juce::String::fromUTF8 (text.c_str()));
             }
         j->finished = true;
     });
@@ -1144,7 +1197,8 @@ void FileComponent::poll()
         trackList.refresh();
         if (items.size() > 1) trackList.select (0);
         plannedFor = nullptr;
-        if (! items.empty() && ! liftOn.getToggleState())   // where this music is quiet
+        const bool fromProject = project != juce::File() || projectNote.isNotEmpty();
+        if (! items.empty() && ! fromProject && ! liftOn.getToggleState())   // where this music is quiet
         {
             const auto quiet = offline::quietOf (analyses());
             lift[1].setValue (quiet.below, juce::dontSendNotification);
@@ -1153,12 +1207,25 @@ void FileComponent::poll()
         resized();
         showTrack (false);
         if (! done->error.empty()) status.setText ("Not read: " + juce::String::fromUTF8 (done->error.c_str()), juce::dontSendNotification);
-        else if (! items.empty()) showSuggestion();
+        else if (! items.empty() && ! fromProject) showSuggestion();
+        if (fromProject)
+        {
+            juce::StringArray changed;
+            for (const auto& it : items) if (it.expected != 0 && it.expected != it.analysis->fingerprint) changed.add (it.file.getFileName());
+            const bool whole = done->error.empty() && changed.isEmpty();
+            if (! changed.isEmpty()) projectNote = "Not the file it was when the project was saved: " + changed.joinIntoString (", ") + ". " + projectNote;
+            if (! done->error.empty()) { projectNote = "Not read: " + juce::String::fromUTF8 (done->error.c_str()) + ". The rest is open, without its project."; project = juce::File(); }
+            savedState = whole && project != juce::File() ? state (project.getParentDirectory())->toString() : juce::String();
+            status.setText (projectNote.isNotEmpty() ? projectNote : juce::String ("Project opened: Process makes the same masters again."), juce::dontSendNotification);
+            projectNote = {};
+        }
+        if (onTitle) onTitle();
     }
     else if (! done->error.empty())
         status.setText ("Not rendered: " + juce::String::fromUTF8 (done->error.c_str()), juce::dontSendNotification);
     else
     {
+        const bool moved = ! (settings() == done->asked);   // a setting, while it was rendering
         double speed = 0.0;
         bool inRange = true;
         for (size_t i = 0; i < items.size(); ++i)
@@ -1169,10 +1236,11 @@ void FileComponent::poll()
             items[i].result = std::make_shared<Result> (std::move (r));
         }
         album = done->album;
-        knobs[0].slider.setValue (done->settings.gain, juce::dontSendNotification);   // the one that was found, if it was looked for
+        if (byLoudness() && ! moved) knobs[0].slider.setValue (done->settings.gain, juce::dontSendNotification);   // the one that was found
         wave.setLevels (done->settings.gain, done->settings.ceiling);
         showTrack (true);
-        juce::String text = items.size() == 1 ? "Written: " + masterOf (items[0].file).getFileName() + " and its report" : "Written: " + juce::String ((int) items.size()) + " masters and their reports, next to the files";
+        juce::String text = items.size() == 1 ? "Written: " + items[0].master.getFileName() + " and its report" : "Written: " + juce::String ((int) items.size()) + " masters and their reports, " + (folder != juce::File() ? "in " + folder.getFileName() : juce::String ("next to the files"));
+        if (! done->reported) text = "Written, but a report could not be saved: is the disk full?";
         if (done->settings.loudness < 0.0)
         {
             text = "Gain found: " + juce::String (done->settings.gain, 1) + " dB, for " + juce::String (album, 1) + " LUFS. " + text;
@@ -1180,8 +1248,242 @@ void FileComponent::poll()
         }
         if (! inRange) text = "The loudness range target is NOT reached: gain moves this slow cannot do it on " + juce::String (items.size() == 1 ? "this file." : "every file.");
         status.setText (text, juce::dontSendNotification);
+        if (moved) settingsChanged();   // the masters are there, but no longer what the window shows
     }
     showFigures();
+}
+
+//==============================================================================
+std::vector<std::pair<const char*, const juce::Slider*>> FileComponent::sliders() const
+{
+    return { { "gain", &knobs[0].slider }, { "clip", &knobs[1].slider }, { "ceiling", &knobs[2].slider }, { "selectivity", &knobs[3].slider }, { "loudness", &target.slider },
+             { "softness", &softness }, { "protect", &spared }, { "range", &range }, { "lift", &lift[0] }, { "liftBelow", &lift[1] }, { "liftStrength", &lift[2] },
+             { "liftFloor", &lift[3] }, { "liftTime", &lift[4] } };
+}
+
+/** Everything a master depends on. `from`: the folder of the project, so that both can be moved together. */
+std::unique_ptr<juce::XmlElement> FileComponent::state (const juce::File& from) const
+{
+    auto xml = std::make_unique<juce::XmlElement> ("oreades-project");
+    xml->setAttribute ("version", OREADES_VERSION);
+    auto* set = xml->createNewChildElement ("settings");
+    for (const auto& [name, slider] : sliders())
+        if (slider != &knobs[0].slider || ! byLoudness()) set->setAttribute (name, slider->getValue());   // a gain that is looked for is a result
+    set->setAttribute ("by", byLoudness() ? "loudness" : "gain");
+    set->setAttribute ("liftOn", liftOn.getToggleState());
+    set->setAttribute ("rangeOn", rangeOn.getToggleState());
+    set->setAttribute ("rangeFrom", rangeFrom.index());
+    set->setAttribute ("release", release.index());
+    set->setAttribute ("midSide", midSide.getToggleState());
+    auto* out = xml->createNewChildElement ("output");
+    out->setAttribute ("bits", bits);
+    out->setAttribute ("delta", wantDelta);
+    const auto place = [&] (juce::XmlElement& e, const juce::File& f) { e.setAttribute ("path", f.getFullPathName()); e.setAttribute ("fromHere", f.getRelativePathFrom (from).replaceCharacter ('\\', '/')); };
+    if (folder != juce::File()) place (*out, folder);
+    for (const auto& it : items)
+    {
+        auto* t = xml->createNewChildElement ("track");
+        place (*t, it.file);
+        t->setAttribute ("fingerprint", juce::String::toHexString ((juce::int64) it.analysis->fingerprint));
+    }
+    return xml;
+}
+
+void FileComponent::restore (const juce::XmlElement& xml)
+{
+    if (const auto* set = xml.getChildByName ("settings"))
+    {
+        for (const auto& [name, slider] : sliders())
+            const_cast<juce::Slider*> (slider)->setValue (set->getDoubleAttribute (name, slider->getDoubleClickReturnValue()), juce::dontSendNotification);
+        gainBy.setIndex (set->getStringAttribute ("by") == "loudness" ? 1 : 0);
+        liftOn.setToggleState (set->getBoolAttribute ("liftOn"), juce::dontSendNotification);
+        rangeOn.setToggleState (set->getBoolAttribute ("rangeOn"), juce::dontSendNotification);
+        rangeFrom.setIndex (juce::jlimit (0, 2, set->getIntAttribute ("rangeFrom")));
+        release.setIndex (juce::jlimit (0, 2, set->getIntAttribute ("release", 1)));
+        midSide.setToggleState (set->getBoolAttribute ("midSide"), juce::dontSendNotification);
+    }
+    const auto* out = xml.getChildByName ("output");
+    bits = out != nullptr ? out->getIntAttribute ("bits", 32) : 32;
+    if (bits != 16 && bits != 24) bits = 32;
+    wantDelta = out != nullptr && out->getBoolAttribute ("delta");
+}
+
+bool FileComponent::openProject (const juce::File& f)
+{
+    const auto xml = juce::parseXML (f);
+    if (xml == nullptr || ! xml->hasTagName ("oreades-project"))
+    {
+        status.setText ("Not a project, or it is damaged: " + f.getFileName(), juce::dontSendNotification);
+        return false;
+    }
+    keepSession();
+    // Where it is from the project first: a folder that was moved or copied is opened with its own files.
+    const auto find = [&] (const juce::XmlElement& e, bool directory)
+    {
+        const auto there = [directory] (const juce::File& x) { return directory ? x.isDirectory() : x.existsAsFile(); };
+        const auto near = e.getStringAttribute ("fromHere"), path = e.getStringAttribute ("path");
+        if (near.isNotEmpty() && ! juce::File::isAbsolutePath (near))
+            if (const auto x = f.getSiblingFile (near); there (x)) return x;
+        return juce::File::isAbsolutePath (path) ? juce::File (path) : juce::File();
+    };
+    putAway();   // the settings are about to become those of other files
+    restore (*xml);
+    const auto* out = xml->getChildByName ("output");
+    folder = out != nullptr && out->hasAttribute ("path") ? find (*out, true) : juce::File();
+
+    std::vector<Item> files;
+    juce::StringArray missing;
+    for (const auto* t : xml->getChildWithTagNameIterator ("track"))
+    {
+        Item it;
+        it.file = find (*t, false);
+        it.expected = (uint64_t) t->getStringAttribute ("fingerprint").getHexValue64();
+        if (it.file.existsAsFile()) files.push_back (std::move (it));
+        else missing.add (t->getStringAttribute ("path").replaceCharacter ('\\', '/').fromLastOccurrenceOf ("/", false, false));
+    }
+    project = f == sessionFile() ? juce::File() : f;
+    projectNote = project == juce::File() ? "The last session is open." : "";
+    if (const auto version = xml->getStringAttribute ("version"); version != OREADES_VERSION)
+        projectNote << "Saved with version " << version << ", this is " OREADES_VERSION ": the masters may differ a little.";
+    if (! missing.isEmpty())
+    {
+        projectNote = "Not found: " + missing.joinIntoString (", ") + ". The rest is open, without its project.";
+        project = juce::File();   // saving over it would lose them
+    }
+    settingsChanged();
+    read (std::move (files));
+    return true;
+}
+
+bool FileComponent::saveProject (const juce::File& f)
+{
+    if (items.empty()) return false;
+    const auto xml = state (f.getParentDirectory());
+    if (! xml->writeTo (f))
+    {
+        status.setText ("The project could not be saved: " + f.getFullPathName(), juce::dontSendNotification);
+        return false;
+    }
+    project = f;
+    savedState = xml->toString();
+    status.setText ("Project saved: " + f.getFileName(), juce::dontSendNotification);
+    if (onTitle) onTitle();
+    return true;
+}
+
+juce::File FileComponent::sessionFile()
+{
+    return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory).getChildFile ("Oreades").getChildFile (juce::String ("Last session") + kProject);
+}
+
+void FileComponent::keepSession() const
+{
+    if (! audioWanted || items.empty()) return;
+    sessionFile().getParentDirectory().createDirectory();
+    state (sessionFile().getParentDirectory())->writeTo (sessionFile());
+}
+
+void FileComponent::save()
+{
+    if (items.empty()) return;
+    if (project != juce::File()) saveProject (project);
+    else saveAs();
+}
+
+void FileComponent::saveAs (std::function<void()> then)
+{
+    if (items.empty()) return;
+    const auto first = items[0].file;
+    const auto name = project != juce::File() ? project : first.getSiblingFile ((items.size() > 1 ? first.getParentDirectory().getFileName() : first.getFileNameWithoutExtension()) + kProject);
+    chooser = std::make_unique<juce::FileChooser> ("Save the project", name, juce::String ("*") + kProject);
+    chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::warnAboutOverwriting,
+                          [this, then] (const juce::FileChooser& c)
+    {
+        auto f = c.getResult();
+        if (f == juce::File()) return;
+        if (! f.hasFileExtension (kProject))
+        {
+            f = f.getSiblingFile (f.getFileName() + kProject);
+            if (f.existsAsFile())   // the dialog did not ask about this one
+            {
+                status.setText ("Not saved: " + f.getFileName() + " is already there. Choose another name.", juce::dontSendNotification);
+                return;
+            }
+        }
+        if (saveProject (f) && then) then();
+    });
+}
+
+void FileComponent::leave (std::function<void()> then)
+{
+    if (! hasUnsavedChanges()) { then(); return; }
+    question = std::make_unique<juce::AlertWindow> ("Save the changes?", project.getFileNameWithoutExtension() + " has changed since it was saved.", juce::MessageBoxIconType::NoIcon, this);
+    question->setLookAndFeel (&groundLook);
+    question->addButton ("Save", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    question->addButton ("Don't save", 2);
+    question->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+    question->enterModalState (true, juce::ModalCallbackFunction::create ([safe = juce::Component::SafePointer<FileComponent> (this), then] (int answer)
+    {
+        if (safe == nullptr || safe->question == nullptr) return;
+        safe->question->setVisible (false);
+        if (answer == 2 || (answer == 1 && safe->saveProject (safe->project))) then();
+    }), false);
+}
+
+void FileComponent::projectMenu()
+{
+    juce::PopupMenu menu;
+    const bool any = ! items.empty();
+    menu.addItem (1, "Open a project...");
+    menu.addItem (2, project != juce::File() ? "Save " + project.getFileNameWithoutExtension() : juce::String ("Save..."), any);
+    menu.addItem (3, "Save as...", any);
+    menu.addSeparator();
+    menu.addItem (4, "Back to the last session", sessionFile().existsAsFile());
+    menu.setLookAndFeel (&groundLook);
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (projectButton), [safe = juce::Component::SafePointer<FileComponent> (this)] (int chosen)
+    {
+        if (safe == nullptr) return;
+        if (chosen == 1) safe->choose();
+        else if (chosen == 2) safe->save();
+        else if (chosen == 3) safe->saveAs();
+        else if (chosen == 4) safe->leave ([safe] { if (safe != nullptr) safe->openProject (sessionFile()); });
+    });
+}
+
+void FileComponent::outputMenu()
+{
+    juce::PopupMenu menu;
+    menu.addSectionHeader ("Format");
+    menu.addItem (32, "32-bit float", true, bits == 32);
+    menu.addItem (24, "24-bit, dithered", true, bits == 24);
+    menu.addItem (16, "16-bit, dithered", true, bits == 16);
+    menu.addSectionHeader ("Written");
+    menu.addItem (1, "Next to each file", true, folder == juce::File());
+    if (folder != juce::File()) menu.addItem (2, "In " + folder.getFullPathName(), true, true);
+    menu.addItem (3, "Choose a folder...");
+    menu.addSectionHeader ("As well");
+    menu.addItem (4, "What the limiter removed (delta, 32-bit float)", true, wantDelta);
+    menu.setLookAndFeel (&groundLook);
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (outputButton), [safe = juce::Component::SafePointer<FileComponent> (this)] (int chosen)
+    {
+        if (safe == nullptr || chosen == 0 || chosen == 2) return;
+        if (chosen >= 16) safe->setBits (chosen);
+        else if (chosen == 1) safe->setFolder ({});
+        else if (chosen == 4) safe->setWritesDelta (! safe->wantDelta);
+        else
+        {
+            const auto from = safe->folder != juce::File() ? safe->folder : safe->hasFile() ? safe->items[(size_t) safe->current].file.getParentDirectory() : juce::File();
+            safe->chooser = std::make_unique<juce::FileChooser> ("Where the masters are written", from);
+            safe->chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
+                                        [safe] (const juce::FileChooser& c) { if (safe != nullptr && c.getResult() != juce::File()) safe->setFolder (c.getResult()); });
+        }
+    });
+}
+
+/** The button says what will be written. */
+void FileComponent::showOutput()
+{
+    outputButton.setButtonText (juce::String (bits) + (bits == 32 ? "-bit float" : "-bit") + (folder != juce::File() ? ", in " + folder.getFileName() : juce::String (", next to the file")) + (wantDelta ? ", + delta" : ""));
 }
 
 void FileComponent::paint (juce::Graphics& g)
@@ -1246,6 +1548,8 @@ void FileComponent::resized()
     head.removeFromRight (8);
     openButton.setBounds (head.removeFromRight (80).withSizeKeepingCentre (80, 32));
     head.removeFromRight (4);
+    projectButton.setBounds (head.removeFromRight (84).withSizeKeepingCentre (84, 32));
+    head.removeFromRight (4);
     audioButton.setBounds (head.removeFromRight (84).withSizeKeepingCentre (84, 32));
     head.removeFromLeft (212);
     fileLabel.setBounds (head.withTrimmedRight (16));
@@ -1255,7 +1559,7 @@ void FileComponent::resized()
     auto action = r.removeFromBottom (36);
     processButton.setBounds (action.removeFromRight (150));
     action.removeFromRight (14);
-    writeDelta.setBounds (action.removeFromRight (112).withSizeKeepingCentre (112, 24));
+    outputButton.setBounds (action.removeFromRight (250));
     action.removeFromRight (16);
     progress.setBounds (action.removeFromRight (180).withSizeKeepingCentre (180, 8));
     action.removeFromRight (12);

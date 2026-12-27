@@ -37,7 +37,7 @@ int selfTest()
     const auto check = [&] (bool ok, const char* what) { std::printf ("%s  %s\n", ok ? "ok  " : "FAIL", what); if (! ok) ++failures; };
     {
         WavOut out;
-        out.open (source, rate, 2, true);
+        out.open (source, rate, 2, 24);
         std::mt19937 rng (3);
         std::normal_distribution<float> noise (0.0f, 1.0f);
         std::vector<float> l ((size_t) n), r ((size_t) n);
@@ -108,7 +108,7 @@ int selfTest()
     {
         // Three attacks over quiet music: three events, each where its attack is.
         WavOut out;
-        out.open (source, rate, 2, false);
+        out.open (source, rate, 2, 32);
         std::mt19937 rng (9);
         std::normal_distribution<float> noise (0.0f, 1.0f);
         std::vector<float> l ((size_t) n), r ((size_t) n);
@@ -134,7 +134,7 @@ int selfTest()
     {
         // Loud, quiet, silence, quiet, loud: the quiet is raised, the loud is untouched to the bit.
         WavOut out;
-        out.open (source, rate, 2, false);
+        out.open (source, rate, 2, 32);
         std::mt19937 rng (12);
         std::normal_distribution<float> noise (0.0f, 1.0f);
         const float levels[] { 0.2f, 0.02f, 0.00005f, 0.02f, 0.2f };   // about 20 dB apart
@@ -183,7 +183,7 @@ int selfTest()
         {
             WavIn in; WavOut out;
             in.open (source);
-            out.open (second, rate, 2, false);
+            out.open (second, rate, 2, 32);
             std::vector<float> l (kBlock), r (kBlock);
             for (int got; (got = in.next (l.data(), r.data())) > 0;)
             {
@@ -211,9 +211,65 @@ int selfTest()
         for (const auto& p : { second, secondMaster }) { std::error_code ignored; fs::remove (p, ignored); }
     }
     {
+        // Delivery: 16 and 24 bits. A tone far under the last bit of 16 must survive, and its error must be plain hiss.
+        const int count = (int) rate * 4;
+        std::vector<float> l ((size_t) count);
+        for (int i = 0; i < count; ++i) l[(size_t) i] = 0.4f / 32768.0f * (float) std::sin (2 * kPi * 1000.0 * i / rate);
+        { WavOut out; out.open (source, rate, 2, 32); for (int i = 0; i < count; i += kBlock) out.write (l.data() + i, l.data() + i, std::min (kBlock, count - i)); out.close(); }
+        const auto read = [&] (const fs::path& p)
+        {
+            WavIn in; in.open (p);
+            std::vector<float> all, a (kBlock), b (kBlock);
+            for (int got; (got = in.next (a.data(), b.data())) > 0;) all.insert (all.end(), a.begin(), a.begin() + got);
+            return all;
+        };
+        const auto tone = [&] (const std::vector<float>& x, double hz)   // amplitude, in steps of 16 bits
+        {
+            double re = 0, im = 0;
+            for (size_t i = 0; i < x.size(); ++i) { re += x[i] * std::cos (2 * kPi * hz * (double) i / rate); im += x[i] * std::sin (2 * kPi * hz * (double) i / rate); }
+            return 2.0 * std::hypot (re, im) / (double) x.size() * 32768.0;
+        };
+        Settings set; Analysis file; Result res;
+        set.bits = 16;
+        const auto e1 = run (source, masterPath, {}, set, file, res, false);
+        const auto out16 = read (masterPath);
+        double power = 0; bool whole = true;
+        for (size_t i = 0; i < out16.size(); ++i) { const double e = (out16[i] - l[i]) * 32768.0; power += e * e; whole &= std::abs (out16[i] * 32768.0 - std::round (out16[i] * 32768.0)) < 1.0e-6; }
+        power /= (double) std::max<size_t> (1, out16.size());
+        std::printf ("      16 bits: tone of 0.40 steps comes out at %.3f, third harmonic %.3f, noise %.3f steps squared (triangular dither: 0.25)\n", tone (out16, 1000.0), tone (out16, 3000.0), power);
+        check (e1.empty() && whole && out16.size() == l.size() && res.dithered && std::abs (tone (out16, 1000.0) - 0.4) < 0.02 && tone (out16, 3000.0) < 0.01 && std::abs (power - 0.25) < 0.01,
+               "16 bits: what is under the last bit is kept, without distortion, in a steady hiss");
+        const auto first = out16;
+        run (source, masterPath, {}, set, file, res, false);
+        check (read (masterPath) == first, "a master made twice is the same file");
+        // that 16-bit file again, into 24 and 16 bits: nothing to do, nothing is done
+        fs::rename (masterPath, source);
+        bool same = true;
+        for (const int bits : { 16, 24, 32 }) { set.bits = bits; run (source, masterPath, {}, set, file, res, false); same &= read (masterPath) == first && ! res.dithered; }
+        check (same, "a file that needs nothing is not dithered: it comes out bit for bit");
+
+        // names, and what is left after a failure
+        const auto folder = dir / "oreades-self-test";
+        std::error_code ignored;
+        fs::create_directory (folder, ignored);
+        std::vector<Track> two (2);
+        two[0].input = source; two[1].input = dir / "other" / "Oreades-Self-Test.wav";
+        nameOutputs (two, folder, true);
+        const bool apart = shown (two[0].master) != shown (two[1].master) && shown (two[1].master.filename()) == "Oreades-Self-Test (track 2).master.wav";
+        std::ofstream (two[1].report) << "a report";
+        nameOutputs (two, folder, true);
+        check (apart && shown (two[0].master.filename()) == "oreades-self-test.master 2.wav" && shown (two[1].delta.filename()) == "Oreades-Self-Test (track 2).delta 2.wav",
+               "nothing is written over: the whole album takes the next number");
+        two[0].file = two[1].file = &file;   // the second one cannot be read
+        double loudness = 0.0;
+        const auto error = processAlbum (two, set, loudness);
+        check (! error.empty() && ! fs::exists (two[0].master) && ! fs::exists (two[0].delta) && ! fs::exists (two[1].master), "an album that fails leaves no half of it behind");
+        fs::remove_all (folder, ignored);
+    }
+    {
         // Loud and quiet passages, 24 LU apart, to bring within 12 LU.
         WavOut out;
-        out.open (source, rate, 2, false);
+        out.open (source, rate, 2, 32);
         std::mt19937 rng (5);
         std::normal_distribution<float> noise (0.0f, 1.0f);
         const float levels[] { 0.25f, 0.016f, 0.07f, 0.016f, 0.25f, 0.03f };
@@ -272,18 +328,21 @@ void usage()
                  "  --protect 60        in mid/side: from -100 (mid protected) to 100 (side protected)\n"
                  "  --events 10         how many of the places where the limiter worked are listed, deepest first (default 10)\n"
                  "  --out path          start of the names of the files written (one file only; default: next to the file)\n"
-                 "  --24                writes 24-bit without dither, instead of 32-bit float\n"
+                 "  --folder path       where the files are written (default: next to each file)\n"
+                 "  --overwrite         writes over the files of a former render, instead of numbering the new ones\n"
+                 "  --bits 24           of the master: 32 (float, default), 24 or 16, with triangular dither; the delta is always 32-bit float\n"
                  "  --no-delta          does not write the file of what is removed\n\n"
                  "Writes file.master.wav and file.delta.wav (master + delta = the file with its gain and its ride),\n"
+                 "or file.master 2.wav if there is already one,\n"
                  "and prints what the limiter did. Mono or stereo files, PCM or float, RF64 included.\n\n");
 }
 
 int main_ (const std::vector<fs::path>& args)
 {
     Settings set;
-    fs::path prefix;
+    fs::path prefix, folder;
     std::vector<fs::path> inputs;
-    bool wantDelta = true, wantSuggestion = false, belowGiven = false, floorGiven = false;
+    bool wantDelta = true, overwrite = false, wantSuggestion = false, belowGiven = false, floorGiven = false;
     double events = 10.0;
     for (size_t i = 0; i < args.size(); ++i)
     {
@@ -337,8 +396,11 @@ int main_ (const std::vector<fs::path>& args)
             else ok = false;
         }
         else if (a == "--mid-side") set.midSide = true;
-        else if (a == "--24") set.as24 = true;
+        else if (a == "--24") set.bits = 24;   // its former name
+        else if (a == "--bits") { double bits = 0.0; ok = value (16.0, 32.0, bits) && (bits == 16.0 || bits == 24.0 || bits == 32.0); if (ok) set.bits = (int) bits; }
         else if (a == "--no-delta") wantDelta = false;
+        else if (a == "--overwrite") overwrite = true;
+        else if (a == "--folder") { if (i + 1 < args.size()) folder = args[++i]; else ok = false; }
         else if (a == "--out") { if (i + 1 < args.size()) prefix = args[++i]; else ok = false; }
         else if (a.rfind ("--", 0) == 0) ok = false;
         else inputs.push_back (args[i]);
@@ -356,13 +418,21 @@ int main_ (const std::vector<fs::path>& args)
             std::printf ("\n%s: %s\n\n", shown (inputs[i]).c_str(), error.c_str());
             return 1;
         }
-        auto start = prefix;
-        if (start.empty()) { start = inputs[i]; start.replace_extension(); }
         tracks[i].input = inputs[i];
         tracks[i].file = &files[i];
-        tracks[i].master = start; tracks[i].master += ".master.wav";
-        if (wantDelta) { tracks[i].delta = start; tracks[i].delta += ".delta.wav"; }
         all.push_back (&files[i]);
+    }
+    if (prefix.empty()) nameOutputs (tracks, folder, wantDelta, overwrite);
+    else   // named by hand: that name
+    {
+        std::error_code ignored;
+        tracks[0].master = prefix; tracks[0].master += ".master.wav";
+        if (wantDelta) { tracks[0].delta = prefix; tracks[0].delta += ".delta.wav"; }
+        if (! overwrite && (fs::exists (tracks[0].master, ignored) || (wantDelta && fs::exists (tracks[0].delta, ignored))))
+        {
+            std::printf ("\n%s is already there: choose another name, or add --overwrite\n\n", shown (tracks[0].master).c_str());
+            return 1;
+        }
     }
     const auto quiet = quietOf (all);
     if (! belowGiven) set.liftBelow = quiet.below;

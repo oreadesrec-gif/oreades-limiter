@@ -11,7 +11,8 @@ int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI gui;
     using namespace limiter::offline;
-    const auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory);
+    const auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getNonexistentChildFile ("oreades-app-test", {});
+    dir.createDirectory();   // its own: two of these can run together
     const auto source = dir.getChildFile ("oreades-app-test.wav");
     {
         // 40 s: quiet music, a louder middle, and attacks here and there
@@ -19,9 +20,9 @@ int main (int argc, char** argv)
         const int n = (int) rate * 40;
         WavOut out;
         #ifdef _WIN32
-        out.open (fs::path (source.getFullPathName().toWideCharPointer()), rate, 2, true);
+        out.open (fs::path (source.getFullPathName().toWideCharPointer()), rate, 2, 24);
        #else
-        out.open (fs::path (source.getFullPathName().toStdString()), rate, 2, true);
+        out.open (fs::path (source.getFullPathName().toStdString()), rate, 2, 24);
        #endif
         std::mt19937 rng (2);
         std::normal_distribution<float> noise (0.0f, 1.0f);
@@ -215,10 +216,75 @@ int main (int argc, char** argv)
     window.setSize (1240, 780);   // as small as it goes
     picture ("-small.png");
 
-    for (int i = 0; i < 2; ++i) window.masterFile (i).withFileExtension ("txt").deleteFile();
-    const auto m0 = window.masterFile (0), m1 = window.masterFile (1);
+    // --- delivery, and the project
+    const auto bytes = [] (const juce::File& f) { juce::MemoryBlock b; f.loadFileAsData (b); return b; };
+    const auto kept = window.masterFile (0);
+    const auto before = bytes (kept);
+    const auto out = dir.getChildFile ("Masters");
+    out.createDirectory();
+    window.setBits (24);
+    window.setFolder (out);
+    window.setWritesDelta (true);
+    window.process();
+    wait();
+    {
+        WavIn in;
+       #ifdef _WIN32
+        in.open (fs::path (window.masterFile (0).getFullPathName().toWideCharPointer()));
+       #else
+        in.open (fs::path (window.masterFile (0).getFullPathName().toStdString()));
+       #endif
+        check (window.lastResult() != nullptr && window.masterFile (0).getParentDirectory() == out && in.bits == 24 && ! in.isFloat && out.getNumberOfChildFiles (juce::File::findFiles) == 6,
+               "24-bit masters, deltas and reports go to the folder chosen");
+    }
+    const auto delivered = bytes (window.masterFile (0));
+    window.process();
+    wait();
+    check (window.masterFile (0).getFileName() == "oreades-app-test.master 2.wav" && window.masterFile (1).getFileName() == "oreades-app-test 2.master 2.wav"
+           && bytes (kept) == before && out.getNumberOfChildFiles (juce::File::findFiles) == 12, "a second render is numbered: nothing is written over");
+
+    window.setLift (4.0, -19.0, 70.0);
+    window.setLift (0.0);
+    const auto project = dir.getChildFile (juce::String ("Op. 12") + app::FileComponent::kProject);
+    const auto asked = window.settings();
+    check (window.saveProject (project) && ! window.hasUnsavedChanges(), "the project is saved");
+    window.setBits (16);
+    const bool noticed = window.hasUnsavedChanges();
+    window.setBits (24);
+    check (noticed && ! window.hasUnsavedChanges(), "a setting that moves is a change, and one that moves back is not");
+    {
+        app::FileComponent again (false);
+        const auto waitFor = [&] { for (int i = 0; i < 3000 && again.busy(); ++i) { juce::Thread::sleep (10); again.poll(); } };
+        const bool opened = again.openProject (project);
+        waitFor();
+        auto now = again.settings();
+        now.gain = asked.gain;   // looked for again
+        check (opened && again.size() == 2 && now == asked && again.projectFile() == project && ! again.hasUnsavedChanges(), "opened in another window: the same files, the same settings");
+        again.process();
+        waitFor();
+        check (again.masterFile (0).getFileName() == "oreades-app-test.master 3.wav" && bytes (again.masterFile (0)) == delivered, "and the same master, to the last bit");
+
+        // the whole folder, moved
+        const auto moved = dir.getSiblingFile (dir.getFileName() + " moved");
+        dir.copyDirectoryTo (moved);
+        again.openProject (moved.getChildFile (project.getFileName()));
+        waitFor();
+        check (again.size() == 2 && again.item (0).file == moved.getChildFile (source.getFileName()) && ! again.hasUnsavedChanges(), "a folder that was copied opens with its own files");
+        moved.getChildFile (second.getFileName()).deleteFile();
+        source.getSiblingFile ("oreades-app-test.master.wav").copyFileTo (moved.getChildFile (source.getFileName()));
+        again.openProject (moved.getChildFile (project.getFileName()));
+        waitFor();
+        check (again.size() == 2 && again.item (1).file == second && again.hasUnsavedChanges(), "a file that has changed since is noticed");
+        project.replaceWithText ("not a project");
+        check (! again.openProject (project) && again.size() == 2, "a damaged project is refused, and the work in progress stays");
+        again.open (juce::Array<juce::File>());
+        waitFor();
+        moved.deleteRecursively();
+    }
+    window.setLift (4.0);
+    picture ("-delivery.png");
     window.audio().setSources ({}, false);
-    for (auto f : { source, second, m0, m1 }) f.deleteFile();
+    dir.deleteRecursively();
     std::printf ("\n%s\n", failures ? "FAILED" : "All good");
     return failures ? 1 : 0;
 }

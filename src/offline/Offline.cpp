@@ -1,8 +1,10 @@
 #include "Offline.h"
 #include "../Engine.h"
+#include <bit>
 #include <chrono>
 #include <cstdio>
 #include <memory>
+#include <set>
 #include <thread>
 
 namespace limiter::offline
@@ -219,6 +221,7 @@ std::string render (const fs::path& input, const fs::path& masterPath, const fs:
 {
     WavIn in;
     if (const auto error = in.open (input); ! error.empty()) return error;
+    if (in.rate != file.rate || in.frames != file.frames) return "the file has changed since it was read: open it again";
 
     Engine engine;
     engine.setGain ((float) fromDb (set.gain));
@@ -234,8 +237,21 @@ std::string render (const fs::path& input, const fs::path& masterPath, const fs:
 
     const bool wantDelta = ! deltaPath.empty();
     WavOut master, delta;
-    if (! master.open (masterPath, in.rate, in.channels, set.as24)) return "cannot write " + shown (masterPath);
-    if (wantDelta && ! delta.open (deltaPath, in.rate, in.channels, set.as24)) return "cannot write " + shown (deltaPath);
+    if (! master.open (masterPath, in.rate, in.channels, set.bits)) return "cannot write " + shown (masterPath);
+    struct Unfinished   // a file that stops half way is not left there
+    {
+        WavOut &master, &delta;
+        const fs::path &masterPath, &deltaPath;
+        bool complete = false;
+        ~Unfinished()
+        {
+            if (complete) return;
+            std::error_code ignored;
+            master.file.close(); fs::remove (masterPath, ignored);
+            if (delta.file.is_open()) { delta.file.close(); fs::remove (deltaPath, ignored); }
+        }
+    } unfinished { master, delta, masterPath, deltaPath };
+    if (wantDelta && ! delta.open (deltaPath, in.rate, in.channels, 32)) return "cannot write " + shown (deltaPath);
 
     Loudness loudDriven, loudOut;
     PeakMeter peakOut;
@@ -259,6 +275,9 @@ std::string render (const fs::path& input, const fs::path& masterPath, const fs:
     const auto place = [&] (uint64_t fed, int lead) -> long long { return ((long long) fed - (latency - lead)) / step; };
 
     std::vector<float> left (kBlock), right (kBlock), drivenL (kBlock), drivenR (kBlock), removedL (kBlock), removedR (kBlock);
+    Dither dither (set.bits);
+    const bool copied = copies (file, set, ride != nullptr && ! ride->gain.empty());
+    std::vector<unsigned char> untouched (kBlock);
     uint64_t toSkip = (uint64_t) latency, toWrite = in.frames, written = 0, fed = 0, changed = 0;
     double removedPower = 0.0, masterPower = 0.0;
     float bands = 0.0f, sides = 0.0f, wide = 0.0f, clip = 0.0f;
@@ -269,7 +288,7 @@ std::string render (const fs::path& input, const fs::path& masterPath, const fs:
     {
         if (progress != nullptr)
         {
-            if (progress->cancel) { master.close(); if (wantDelta) delta.close(); return "cancelled"; }
+            if (progress->cancel) return "cancelled";
             progress->done = in.frames ? (float) ((double) written / (double) in.frames) : 1.0f;
         }
         int n = in.done < in.frames ? in.next (left.data(), right.data()) : 0;
@@ -322,15 +341,16 @@ std::string render (const fs::path& input, const fs::path& masterPath, const fs:
         toSkip -= (uint64_t) skip;
         const int count = (int) std::min<uint64_t> (toWrite, (uint64_t) (n - skip));
         if (count == 0) continue;
-        const float *l = left.data() + skip, *r = right.data() + skip;
+        float *l = left.data() + skip, *r = right.data() + skip;
         const float *gl = drivenL.data() + skip, *gr = drivenR.data() + skip;
         for (int i = 0; i < count; ++i)
         {
             const uint64_t frame = written + (uint64_t) i;
-            removedL[(size_t) i] = gl[i] - l[i];
-            removedR[(size_t) i] = gr[i] - r[i];
-            if (l[i] != gl[i] || r[i] != gr[i]) ++changed;
-            removedPower += (double) removedL[(size_t) i] * removedL[(size_t) i] + (double) removedR[(size_t) i] * removedR[(size_t) i];
+            const float dl = gl[i] - l[i], dr = gr[i] - r[i];
+            const bool same = l[i] == gl[i] && r[i] == gr[i];
+            if (! same) ++changed;
+            untouched[(size_t) i] = copied && same;
+            removedPower += (double) dl * dl + (double) dr * dr;
             masterPower += (double) l[i] * l[i] + (double) r[i] * r[i];
             const auto p = (size_t) (frame / (uint64_t) file.bucket);
             res.low[p] = std::min ({ res.low[p], l[i], r[i] });
@@ -338,7 +358,14 @@ std::string render (const fs::path& input, const fs::path& masterPath, const fs:
             auto& top = drivenPeak[(size_t) (frame / (uint64_t) step)];
             top = std::max ({ top, std::abs (gl[i]), std::abs (gr[i]) });
         }
+        if (set.bits != 32)   // from here on, what is measured is what is delivered
+        {
+            dither.process (l, r, count, in.channels == 1, untouched.data());
+            for (int i = 0; i < count && ! res.dithered; ++i) res.dithered = ! untouched[(size_t) i];
+        }
+        for (int i = 0; i < count; ++i) { removedL[(size_t) i] = gl[i] - l[i]; removedR[(size_t) i] = gr[i] - r[i]; }
         master.write (l, r, count);
+        if (! master.file || (wantDelta && ! delta.file)) return "cannot write the master: is the disk full?";
         if (wantDelta) delta.write (removedL.data(), removedR.data(), count);
         loudDriven.process (gl, gr, count);
         loudOut.process (l, r, count);
@@ -347,8 +374,9 @@ std::string render (const fs::path& input, const fs::path& masterPath, const fs:
         toWrite -= (uint64_t) count;
         written += (uint64_t) count;
     }
-    master.close();
-    if (wantDelta) delta.close();
+    const bool saved = master.close(), deltaSaved = ! wantDelta || delta.close();
+    if (! saved || ! deltaSaved) return "cannot write the master: is the disk full?";
+    unfinished.complete = true;
     if (progress != nullptr) progress->done = 1.0f;
 
     res.speed = file.seconds() / std::max (1.0e-6, std::chrono::duration<double> (std::chrono::steady_clock::now() - begin).count());
@@ -418,6 +446,11 @@ std::string timecode (double seconds)
     return text;
 }
 
+bool copies (const Analysis& a, const Settings& set, bool ridden)
+{
+    return ! ridden && std::abs (set.gain) < 1.0e-9 && (set.bits == 32 || (! a.isFloat && a.bits <= set.bits));
+}
+
 std::string analyse (const fs::path& input, Analysis& a, Progress* progress)
 {
     WavIn in;
@@ -438,6 +471,7 @@ std::string analyse (const fs::path& input, Analysis& a, Progress* progress)
 
     std::vector<float> left (kBlock), right (kBlock);
     uint64_t frame = 0;
+    a.fingerprint = 0xcbf29ce484222325ull;
     while (in.done < in.frames)
     {
         if (progress != nullptr)
@@ -456,6 +490,7 @@ std::string analyse (const fs::path& input, Analysis& a, Progress* progress)
             const auto p = (size_t) (frame / (uint64_t) a.bucket);
             a.low[p] = std::min ({ a.low[p], l, r });
             a.high[p] = std::max ({ a.high[p], l, r });
+            for (const float v : { l, r }) a.fingerprint = (a.fingerprint ^ std::bit_cast<uint32_t> (v)) * 0x100000001b3ull;
         }
     }
     a.blocks = std::move (blocks.blocks);
@@ -545,6 +580,37 @@ double integratedOf (const std::vector<const std::vector<double>*>& all)
     return LoudnessRange::toLufs (mean (mean (0.0) * 0.1));   // the gate: 10 LU under the mean
 }
 
+void nameOutputs (std::vector<Track>& tracks, const fs::path& folder, bool wantDelta, bool overwrite)
+{
+    std::vector<fs::path> starts;
+    std::set<std::string> taken;
+    for (size_t i = 0; i < tracks.size(); ++i)
+    {
+        auto start = (folder.empty() ? tracks[i].input.parent_path() : folder) / tracks[i].input.stem();
+        auto key = shown (start);
+        for (auto& c : key) if (c >= 'A' && c <= 'Z') c = (char) (c + 32);   // the same name on Windows
+        if (! taken.insert (key).second) start += " (track " + std::to_string (i + 1) + ")";   // two discs, both with a "01.wav"
+        starts.push_back (std::move (start));
+    }
+    for (int version = 1;; ++version)
+    {
+        const std::string number = version > 1 ? " " + std::to_string (version) : std::string();
+        bool free = true;
+        for (size_t i = 0; i < tracks.size(); ++i)
+        {
+            auto& t = tracks[i];
+            t.master = t.delta = t.report = starts[i];
+            t.master += ".master" + number + ".wav";
+            t.delta += ".delta" + number + ".wav";
+            t.report += ".master" + number + ".txt";
+            std::error_code ignored;
+            for (const auto* out : { &t.master, &t.delta, &t.report }) free &= ! fs::exists (*out, ignored);
+        }
+        if (free || overwrite) break;
+    }
+    if (! wantDelta) for (auto& t : tracks) t.delta.clear();
+}
+
 std::string processAlbum (std::vector<Track>& tracks, Settings& set, double& albumLoudness, Progress* progress)
 {
     if (tracks.empty()) return {};
@@ -598,6 +664,10 @@ std::string processAlbum (std::vector<Track>& tracks, Settings& set, double& alb
             progress->done = total > 0.0 ? (float) (done / total) : 1.0f;
         }
         for (auto& t : threads) t.join();
+        const bool failed = std::any_of (errors.begin(), errors.end(), [] (const auto& e) { return ! e.empty(); });
+        for (size_t i = 0; failed && i < tracks.size(); ++i)   // half an album is not an album
+            if (errors[i].empty())
+                for (const auto* out : { &tracks[i].master, &tracks[i].delta }) { std::error_code ignored; if (! out->empty()) fs::remove (*out, ignored); }
         for (size_t i = 0; i < tracks.size(); ++i)
             if (! errors[i].empty()) return (tracks.size() > 1 ? shown (tracks[i].input.filename()) + ": " : std::string()) + errors[i];
 
@@ -691,7 +761,8 @@ std::string describe (const std::string& fileName, const std::string& masterName
     }
 
     if (r.changed <= 0.0)
-        add ("  Nothing goes over the ceiling: the master is the original%s, bit for bit.\n", rode ? " with its gain ride" : std::abs (set.gain) > 0.05 ? " with its gain" : "");
+        add ("  Nothing goes over the ceiling: the master is the original%s%s.\n", rode ? " with its gain ride" : std::abs (set.gain) > 0.05 ? " with its gain" : "",
+             r.dithered ? (", dithered to " + std::to_string (set.bits) + " bits").c_str() : ", bit for bit");
     else
     {
         if (r.lufsOut > -70.0 && r.lufsDriven > -70.0) add ("  loudness taken by the limiter : %s LU\n", num (r.lufsDriven - r.lufsOut, 2).c_str());
@@ -729,7 +800,7 @@ std::string describe (const std::string& fileName, const std::string& masterName
     }
     add ("\n  written    : %s", masterName.c_str());
     if (! deltaName.empty()) add (", %s", deltaName.c_str());
-    add ("   (%s, %s times real time)\n\n", set.as24 ? "24-bit, no dither" : "32-bit float", num (r.speed, 0).c_str());
+    add ("   (%s, %s times real time)\n\n", set.bits == 32 ? "32-bit float" : (std::to_string (set.bits) + (r.dithered ? "-bit, triangular dither" : "-bit, no dither needed")).c_str(), num (r.speed, 0).c_str());
     return out;
 }
 }

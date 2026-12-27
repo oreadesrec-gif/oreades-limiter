@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(OreadesLimiter VERSION 0.13.0 LANGUAGES C CXX)
+project(OreadesLimiter VERSION 0.14.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -100,7 +100,7 @@ target_link_libraries(OreadesFileLimiter
 
 juce_add_console_app(app_test PRODUCT_NAME "app_test")
 target_sources(app_test PRIVATE tests/app_test.cpp app/FileComponent.cpp app/Player.cpp src/Look.cpp)
-target_compile_definitions(app_test PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+target_compile_definitions(app_test PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 OREADES_VERSION="${PROJECT_VERSION}")
 target_link_libraries(app_test PRIVATE limiter_offline limiter_assets juce::juce_audio_utils)
 add_test(NAME app_test COMMAND app_test)
 

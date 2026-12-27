@@ -17,6 +17,7 @@ public:
     float selectiveDb() const { return mostSelective; }
     float wideDb() const      { return wideNow; }
     float clipDb() const      { return clipNow; }
+    bool playing() const      { return silent <= 8; }
 
     static constexpr int kFoot = 40;             // under the nearest crest: the frequencies
 private:
@@ -36,6 +37,32 @@ private:
     float markDb = 0.0f, markHz = 0.0f, markX = 0.0f;
     bool markSide = false;
     int markHold = 0;
+};
+
+/** The last minute: what was taken hangs from the top, the peaks that came out
+    stand at the bottom, and the gain given to quiet passages is a line. */
+class HistoryView : public juce::Component, public juce::SettableTooltipClient
+{
+public:
+    HistoryView();
+    struct Moment { float selective = 0.0f, wide = 0.0f, clip = 0.0f, raised = 0.0f, out = -100.0f; };   // dB; `out` is a peak
+    void add (const Moment&, double now);        // `now` in seconds
+    void set (bool ridingNow) { riding = ridingNow; }
+    const Moment& ago (double seconds) const;
+    void paint (juce::Graphics&) override;
+    void mouseMove (const juce::MouseEvent& e) override { pointed = e.position.x; repaint(); }
+    void mouseExit (const juce::MouseEvent&) override   { pointed = -1.0f; repaint(); }
+    static constexpr double kSpan = 60.0, kEvery = 0.05;
+private:
+    static constexpr int kPoints = (int) (kSpan / kEvery + 0.5);
+    static constexpr float kDeep = 6.0f, kRaise = 12.0f;   // dB from the top to the bottom
+    std::array<Moment, kPoints> moments {};
+    Moment gathered;
+    juce::Image picture;
+    int pos = 0;                                 // the oldest
+    double last = 0.0;
+    float pointed = -1.0f;
+    bool riding = false;
 };
 
 /** The figures. A click starts them again. */
@@ -102,13 +129,14 @@ private:
         std::unique_ptr<Attachment> link;
     };
 
-    static constexpr int kAdvanced = 138, kSimple = 664, kControls = 114;
+    static constexpr int kAdvanced = 138, kSimple = 690, kControls = 114, kHistory = 46;
 
     LimiterProcessor& processor;
     LimiterLook skyLook { true }, groundLook { false };
     ReliefView relief;
     Readings readings;
     PeakView peaks;
+    HistoryView history;
 
     // in the sky
     Choices listen, slots;

@@ -107,28 +107,59 @@ struct WavIn
     }
 };
 
-/** 32-bit float, or 24-bit PCM without dither. Becomes RF64 past 4 GB. */
+/** Brings samples to 16 or 24 bits, with triangular dither: the error is then a
+    steady hiss, half a step strong, that does not follow the music. The samples
+    marked as untouched are already whole steps and stay what they are. The noise
+    is always the same one, so that a master made twice is the same file. */
+struct Dither
+{
+    explicit Dither (int bits) : scale (bits == 16 ? 32768.0 : 8388608.0) {}
+
+    void process (float* left, float* right, int n, bool mono, const unsigned char* untouched)
+    {
+        for (int i = 0; i < n; ++i)
+        {
+            const double a = noise(), b = noise();
+            if (untouched != nullptr && untouched[i]) continue;
+            left[i] = step (left[i], a);
+            right[i] = mono ? left[i] : step (right[i], b);
+        }
+    }
+
+private:
+    float step (float v, double noise_) const { return (float) (std::clamp (std::floor ((double) v * scale + noise_ + 0.5), -scale, scale - 1.0) / scale); }
+    double uniform()
+    {
+        state ^= state << 13; state ^= state >> 7; state ^= state << 17;
+        return (double) (state >> 11) * (1.0 / 9007199254740992.0);
+    }
+    double noise() { const double a = uniform(); return a + uniform() - 1.0; }
+    const double scale;
+    uint64_t state = 0x9e3779b97f4a7c15ull;
+};
+
+/** 32-bit float, or 24- or 16-bit PCM, for samples that have been brought to it. Becomes RF64 past 4 GB. */
 struct WavOut
 {
     static constexpr int kHeader = 80;   // RIFF 12, JUNK 36, fmt 24, data 8
     std::ofstream file;
     int channels = 2;
-    bool pcm24 = false;
+    int bytes = 4;       // 4: float
     uint64_t frames = 0;
     std::vector<unsigned char> raw;
 
     template <typename T> void put (T v) { file.write ((const char*) &v, sizeof v); }
 
-    bool open (const fs::path& path, double rate, int channelCount, bool as24)
+    /** `bits`: 16, 24, or anything else for 32-bit float. */
+    bool open (const fs::path& path, double rate, int channelCount, int bits)
     {
         channels = channelCount;
-        pcm24 = as24;
+        bytes = bits == 16 ? 2 : bits == 24 ? 3 : 4;
         file.open (path, std::ios::binary);
-        const int bytes = pcm24 ? 3 : 4;
         file.write ("RIFF", 4); put<uint32_t> (0); file.write ("WAVE", 4);
         file.write ("JUNK", 4); put<uint32_t> (28); for (int i = 0; i < 7; ++i) put<uint32_t> (0);   // room for ds64
         file.write ("fmt ", 4); put<uint32_t> (16);
-        put<uint16_t> (pcm24 ? 1 : 3); put<uint16_t> ((uint16_t) channels); put<uint32_t> ((uint32_t) rate);
+        put<uint16_t> (bytes < 4 ? 1 : 3); put<uint16_t> ((uint16_t) channels); put<uint32_t> ((uint32_t) rate);
         put<uint32_t> ((uint32_t) (rate * channels * bytes)); put<uint16_t> ((uint16_t) (channels * bytes)); put<uint16_t> ((uint16_t) (bytes * 8));
         file.write ("data", 4); put<uint32_t> (0);
         raw.resize ((size_t) (kBlock * channels * 4));
@@ -142,10 +173,11 @@ struct WavOut
             for (int c = 0; c < channels; ++c)
             {
                 const float v = (c == 0 ? left : right)[i];
-                if (pcm24)
+                if (bytes < 4)
                 {
-                    const auto s = (int32_t) std::lround (std::clamp ((double) v, -1.0, 8388607.0 / 8388608.0) * 8388608.0);
-                    *p++ = (unsigned char) s; *p++ = (unsigned char) (s >> 8); *p++ = (unsigned char) (s >> 16);
+                    const double scale = bytes == 2 ? 32768.0 : 8388608.0;
+                    const auto s = (int32_t) std::lround (std::clamp ((double) v * scale, -scale, scale - 1.0));
+                    for (int b = 0; b < bytes; ++b) *p++ = (unsigned char) (s >> (8 * b));
                 }
                 else { std::memcpy (p, &v, 4); p += 4; }
             }
@@ -153,9 +185,10 @@ struct WavOut
         frames += (uint64_t) n;
     }
 
-    void close()
+    /** False if anything could not be written: a full disk, mostly. */
+    bool close()
     {
-        const uint64_t data = frames * (uint64_t) (channels * (pcm24 ? 3 : 4)), riff = data + kHeader - 8;
+        const uint64_t data = frames * (uint64_t) (channels * bytes), riff = data + kHeader - 8;
         const bool big = riff > 0xffffffffull;
         file.seekp (0);
         file.write (big ? "RF64" : "RIFF", 4); put<uint32_t> (big ? 0xffffffffu : (uint32_t) riff);
@@ -164,6 +197,7 @@ struct WavOut
         file.seekp (kHeader - 4);
         put<uint32_t> (big ? 0xffffffffu : (uint32_t) data);
         file.close();
+        return ! file.fail();
     }
 };
 }
