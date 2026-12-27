@@ -9,6 +9,14 @@ Limiteur de mastering VST3 qui baisse d'abord les fréquences responsables de ch
 
 Au même endroit, `Oreades-File-Limiter-Windows` contient `Oreades File Limiter.exe`, l'application sur fichier (voir plus bas), et `Oreades-Render-Windows` contient `oreades-render.exe`, qui applique le limiteur à un fichier WAV sans passer par Pyramix (voir plus bas).
 
+### Mettre à jour en une ligne
+
+Pyramix fermé, dans PowerShell :
+
+    irm https://raw.githubusercontent.com/oreadesrec-gif/oreades-limiter/claude/friendly-knuth-uwfhrt/tools/update.ps1 | iex
+
+La commande installe ou remplace le plugin et l'application par la dernière compilation dont les tests sont passés. La première fois, elle propose d'installer l'outil de GitHub (`gh`) et demande de s'y connecter. L'application va dans `%LOCALAPPDATA%\Programs\Oreades`, avec un raccourci sur le Bureau. Si le plugin est en cours d'utilisation, l'ancienne version reste en place.
+
 ## Réglages
 
 La fenêtre est un paysage : la musique y forme une chaîne de montagnes, les graves à gauche, les aigus à droite, l'instant présent devant et les secondes passées au loin. En orange, ce que le limiteur retire de chaque crête ; cette hauteur est agrandie pour rester lisible, l'étiquette donne la valeur exacte et la fréquence.
