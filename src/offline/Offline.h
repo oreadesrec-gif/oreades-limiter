@@ -36,6 +36,7 @@ struct Analysis
 
     int bucket = 48;                 // frames in each point of the picture: a millisecond
     std::vector<float> low, high;    // lowest and highest sample of either channel in each point
+    std::vector<float> power;        // and the mean square of the two
     int hop = 4800;                  // frames in a tenth of a second
     std::vector<double> blocks;      // K-weighted power of each
     double truePeak = -100.0, integrated = -100.0, range = -100.0;   // dBTP, LUFS, LU
@@ -93,7 +94,7 @@ struct Result
     std::vector<Event> events;
 
     int bucket = 48;
-    std::vector<float> low, high;                    // the master, drawn like the file
+    std::vector<float> low, high, power;             // the master, drawn like the file
     int step = 240;                                  // frames in each point of the reduction curves: 5 ms
     std::vector<float> clipCurve, bandCurve, wideCurve;   // dB
 };

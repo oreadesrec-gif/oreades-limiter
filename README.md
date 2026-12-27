@@ -135,11 +135,13 @@ Répartir la réduction selon le masquage (la donner aux bandes que leurs voisin
 
 Tout se règle sur l'image, en trois étages, chacun avec ses réglages à sa gauche :
 
-- **la sonie** : la courbe sur 3 secondes, et derrière elle la sonie de l'instant, pour voir les silences courts. Deux niveaux s'y tirent à la souris, **Quiet under** et **Room** ; en vert, ce que gagnent les passages faibles ;
-- **la forme d'onde** et le plafond, avec le gain (ou la sonie voulue) et l'écrêteur ;
+- **la sonie** : la courbe sur 3 secondes, et derrière elle la sonie de l'instant, pour voir les silences courts. Deux niveaux s'y tirent à la souris, **Quiet** et **Room** ; en vert, ce que gagnent les passages faibles ;
+- **la forme d'onde** et le plafond, avec le gain (ou la sonie voulue) et l'écrêteur : derrière, les crêtes ; devant, en clair, le niveau moyen (RMS) ; en orange, ce qui dépasse du plafond ;
 - **ce que chaque étage retire**, avec les réglages du limiteur.
 
-Un niveau se tire (Maj pour aller plus finement), ou se tape après un double-clic. La souris sur l'image donne l'instant et sa sonie.
+L'échelle de la forme d'onde est entre le linéaire, où un passage faible est une ligne plate, et les décibels, où tout se ressemble ; les niveaux sont écrits à gauche. Quand on zoome sous une seconde environ, c'est le signal lui-même qui se dessine, échantillon par échantillon, à l'échelle linéaire, gauche et droite ; en orange, ce que le limiteur a retiré.
+
+Un niveau se tire (Maj pour aller plus finement), ou se tape après un double-clic. La souris sur l'image donne l'instant, sa sonie et sa crête.
 
 La marque jaune **Room heard here** montre l'endroit le plus calme où l'on n'entend que la salle : un son stable pendant une seconde au moins, fait de bruit et non de notes, et au moins 30 LU sous la musique. Un clic le joue en boucle. S'il n'y en a pas (fichier coupé au ras de la musique, ou fondu), rien n'est marqué.
 
@@ -156,9 +158,9 @@ Dans la forme d'onde : molette pour zoomer, glisser pour se déplacer, double-cl
 | | |
 |---|---|
 | **up to** | Remontée maximale, de 0,5 à 12 dB |
-| **Quiet under** | Sur l'image. Sonie sous laquelle un passage est faible. Réglée d'après le fichier à l'ouverture : 3 LU sous la sonie intégrée |
+| **Quiet** | Sur l'image. Sonie sous laquelle un passage est faible. Réglée d'après le fichier à l'ouverture : 3 LU sous la sonie intégrée |
 | **strength** | Part de la distance jusqu'à cette sonie qui est comblée. 100 % : les passages faibles y sont amenés, dans la limite de la remontée maximale. Plus bas : ils gardent davantage leurs différences |
-| **Room** | Sur l'image. Sonie sous laquelle il n'y a plus que la salle, ou la fin d'une réverbération : le gain y est tenu, il ne monte plus, et ces passages sont assombris. Réglée à l'ouverture 3 LU au-dessus de la salle quand on l'entend seule, sinon 27 LU sous **Quiet under** |
+| **Room** | Sur l'image. Sonie sous laquelle il n'y a plus que la salle, ou la fin d'une réverbération : le gain y est tenu, il ne monte plus, et ces passages sont assombris. Réglée à l'ouverture 3 LU au-dessus de la salle quand on l'entend seule, sinon 27 LU sous **Quiet** |
 | **over** | Durée d'un mouvement. Un passage faible plus court est laissé tel quel |
 
 Le fichier entier étant connu, le gain est déjà redescendu quand un passage fort commence. La sonie est lue sur 3 secondes : un accent isolé dans un passage doux monte avec lui, un vrai accord fort ne bouge pas.
@@ -219,7 +221,7 @@ Avec `--range`, le delta est ce que le limiteur retire après la courbe de gain 
 
     oreades-render file.wav --lift 6
 
-`--lift-below`, `--lift-strength`, `--lift-floor` et `--lift-time` correspondent à **Quiet under**, **strength**, **Room** et **over** dans l'application.
+`--lift-below`, `--lift-strength`, `--lift-floor` et `--lift-time` correspondent à **Quiet**, **strength**, **Room** et **over** dans l'application.
 
 ### Album et proposition
 

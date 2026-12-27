@@ -21,8 +21,8 @@ class WaveView : public juce::Component, public juce::TooltipClient
 {
 public:
     enum Handle { nothing, quiet, room, top };    // the levels that can be moved
-    void setFile (const Analysis*);
-    void setResult (const Result*);              // null: none, or no longer that of the settings
+    void setFile (const Analysis*, const limiter::offline::fs::path& = {});      // the path: to draw the signal itself, seen from near
+    void setResult (const Result*, const limiter::offline::fs::path& = {});      // null: none, or no longer that of the settings
     void setLevels (double gainDb, double ceilingDb);
     void setRide (const limiter::offline::Ride&);   // the slow gain ahead of the limiter, drawn on the loudness
     void setQuiet (bool shown, double below, double floor);   // LUFS
@@ -32,7 +32,13 @@ public:
     float horizon() const;                       // where the mountains stand on the water
     float laneTop() const;                       // where the water ends, and the lane of the reductions begins
     float loudnessHeight() const;                // the lane at the top
-    static constexpr float kAxis = 22.0f, kLane = 104.0f;
+    float waveTop() const { return loudnessHeight() + 24.0f; }
+    bool showsSignal() const noexcept { return near; }   // zoomed in far enough to draw every sample
+    void look (double start, double length) { setView (start, length); }
+    void paintScale (juce::Graphics&, int width) const;  // the levels, beside the picture
+    std::function<void()> onRedraw;
+    static constexpr float kAxis = 22.0f, kLane = 104.0f, kTags = 92.0f;   // kTags: at the right, for the names of the levels
+    int across() const { return juce::jmax (1, getWidth() - (int) kTags); }   // of the music
     juce::Rectangle<float> pill (Handle) const;  // what is held to move a level
     juce::Rectangle<float> roomMark() const;     // where the room is heard alone; empty: nowhere, or out of sight
     void enter (Handle, const juce::String&);    // a level that is typed
@@ -48,7 +54,7 @@ public:
     std::function<void()> onSelect;              // a stretch drawn with shift held
 
     void paint (juce::Graphics&) override;
-    void resized() override { stale = true; still = {}; }
+    void resized() override { approach(); stale = true; still = {}; }
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
@@ -60,23 +66,28 @@ public:
 
 private:
     void paintStill (juce::Graphics&);            // all that does not follow the mouse or the playback
-    void redraw() { still = {}; repaint(); }
+    void redraw() { still = {}; repaint(); if (onRedraw) onRedraw(); }
     bool onRoomMark() const { return hover && roomMark().expanded (4.0f).contains (*hover); }
     void paintLoudness (juce::Graphics&);
+    void paintMountains (juce::Graphics&);
+    void paintSignal (juce::Graphics&);
     void fitLoudness();
     float yLoud (double lufs) const;
     float yWave (double value) const;
     float amplitude() const { return 1.06f * juce::jmax (1.0f, juce::jmax (filePeak, riddenPeak) * (float) gain); }   // at the top edge of the waveform
+    double shape (double) const;                  // how high a level stands: the soft ones are given room
     float yOf (Handle) const;
     double valueAt (Handle, float y) const;
     double valueOf (Handle h) const { return h == quiet ? below : h == room ? floor : juce::Decibels::gainToDecibels (ceiling); }
     Handle handleAt (juce::Point<float>, bool pillsOnly = false) const;
     const Event* eventAt (juce::Point<float>) const;
     void moveTo (Handle, double);
-    float xOf (double seconds) const { return (float) ((seconds - from) / span * getWidth()); }
+    float xOf (double seconds) const { return (float) ((seconds - from) / span * across()); }
     void setView (double newFrom, double newSpan);
+    void approach();                              // reads the samples in sight, when there are few enough to be seen
+    size_t columnAt (float x) const { return (size_t) juce::jlimit (0, juce::jmax (0, columns - 1), (int) (x * stillScale)); }
     void gather();
-    double timeAt (float x) const { return juce::jlimit (0.0, total(), from + span * x / (double) juce::jmax (1, getWidth())); }
+    double timeAt (float x) const { return juce::jlimit (0.0, total(), from + span * x / (double) across()); }
     double total() const { return file != nullptr ? juce::jmax (0.001, file->seconds()) : 1.0; }
 
     const Analysis* file = nullptr;
@@ -87,7 +98,8 @@ private:
     bool stale = true, selected = false;
     double selectedFrom = 0.0, selectedLength = 0.0, playedAt = -1.0;
     juce::Image still;
-    float stillScale = 0.0f;
+    float stillScale = 1.0f;
+    int columns = 0;                              // pixels of the screen across the picture
     bool drawing = false;
     bool quietShown = false;
     double below = -28.0, floor = -55.0, loudTop = 0.0, loudFoot = -80.0;   // LUFS, the last two at the edges of the lane
@@ -100,7 +112,28 @@ private:
     Handle entering = nothing;
     std::vector<float> aroundAt, briefLow, briefHigh;   // per pixel, LUFS
     std::vector<char> heldAt;                     // under the room's level
-    std::vector<float> fileLow, fileHigh, masterLow, masterHigh, clipTop, bandTop, wideTop, rideDb;   // one per pixel across
+    std::vector<float> fileLow, fileHigh, masterLow, masterHigh, clipTop, bandTop, wideTop, rideDb, fileMean, masterMean;   // one per pixel across
+    struct Samples
+    {
+        uint64_t at = 0;                          // the first of them, in the file
+        std::array<std::vector<float>, 2> channel;
+        bool covers (uint64_t a, uint64_t b) const { return ! channel[0].empty() && a >= at && b <= at + channel[0].size(); }
+    };
+    static Samples readSamples (const limiter::offline::fs::path&, uint64_t from, uint64_t to);
+    limiter::offline::fs::path filePath, masterPath;
+    Samples fileSamples, masterSamples;
+    bool near = false;
+    std::vector<double> fileSum, masterSum;       // of the power, from the start
+};
+
+/** The levels beside the picture, so that they never lie on the music. */
+class LevelScale : public juce::Component
+{
+public:
+    explicit LevelScale (const WaveView& v) : view (v) { setInterceptsMouseClicks (false, false); }
+    void paint (juce::Graphics& g) override { view.paintScale (g, getWidth()); }
+private:
+    const WaveView& view;
 };
 
 /** Every place where the limiter worked. */
@@ -265,6 +298,7 @@ private:
     LightButton light;
     void applyLight();
     WaveView wave;
+    LevelScale scale { wave };
     EventList list;
     std::vector<Item> items;
     TrackList trackList { items };

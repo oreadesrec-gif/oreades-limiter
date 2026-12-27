@@ -268,7 +268,8 @@ std::string render (const fs::path& input, const fs::path& masterPath, const fs:
     res = Result();
     res.bucket = file.bucket;
     res.step = step;
-    res.low.assign (points, 0.0f); res.high.assign (points, 0.0f);
+    res.low.assign (points, 0.0f); res.high.assign (points, 0.0f); res.power.assign (points, 0.0f);
+    const float share = 0.5f / (float) file.bucket;
     res.clipCurve.assign (steps, 0.0f); res.bandCurve.assign (steps, 0.0f); res.wideCurve.assign (steps, 0.0f);
     std::vector<float> drivenPeak (steps, 0.0f);
     std::vector<unsigned char> bandAt (steps, 0), bandSide (steps, 0);
@@ -356,6 +357,7 @@ std::string render (const fs::path& input, const fs::path& masterPath, const fs:
             const auto p = (size_t) (frame / (uint64_t) file.bucket);
             res.low[p] = std::min ({ res.low[p], l[i], r[i] });
             res.high[p] = std::max ({ res.high[p], l[i], r[i] });
+            res.power[p] += share * (l[i] * l[i] + r[i] * r[i]);
             auto& top = drivenPeak[(size_t) (frame / (uint64_t) step)];
             top = std::max ({ top, std::abs (gl[i]), std::abs (gr[i]) });
         }
@@ -532,7 +534,8 @@ std::string analyse (const fs::path& input, Analysis& a, Progress* progress)
     a.bucket = std::max (1, (int) std::lround (in.rate * 0.001));
     a.hop = std::max (1, (int) std::lround (in.rate * 0.1));
     const size_t points = (size_t) (in.frames / (uint64_t) a.bucket) + 1;
-    a.low.assign (points, 0.0f); a.high.assign (points, 0.0f);
+    a.low.assign (points, 0.0f); a.high.assign (points, 0.0f); a.power.assign (points, 0.0f);
+    const float share = 0.5f / (float) a.bucket;
 
     BlockMeter blocks;
     blocks.prepare (in.rate);
@@ -562,6 +565,7 @@ std::string analyse (const fs::path& input, Analysis& a, Progress* progress)
             const auto p = (size_t) (frame / (uint64_t) a.bucket);
             a.low[p] = std::min ({ a.low[p], l, r });
             a.high[p] = std::max ({ a.high[p], l, r });
+            a.power[p] += share * (l * l + r * r);
             for (const float v : { l, r }) a.fingerprint = (a.fingerprint ^ std::bit_cast<uint32_t> (v)) * 0x100000001b3ull;
         }
     }

@@ -217,6 +217,17 @@ int main (int argc, char** argv)
         view.enter (View::top, "-1,5"); view.enter (View::room, "58"); view.enter (View::quiet, "-19 LUFS");
         const auto typed = window.settings();
         check (typed.ceiling == -1.5 && typed.liftFloor == -58.0 && typed.liftBelow == -19.0, "and each can be typed");
+        view.look (6.0, 0.02);
+        picture ("-near.png");
+        check (view.showsSignal() && ! view.pill (View::top).isEmpty(), "seen from near, the samples themselves are drawn");
+        {
+            const double was = window.settings().ceiling;
+            drag (View::top, 10.0f);
+            check (window.settings().ceiling < was, "and the ceiling can still be dragged");
+            view.enter (View::top, "-1.5");
+        }
+        window.showWhole();
+        check (! view.showsSignal(), "and the whole file is mountains again");
         const auto mark = view.roomMark().getCentre();
         view.mouseMove (mouse (mark, mark, false)); view.mouseDown (mouse (mark, mark, false)); view.mouseUp (mouse (mark, mark, false));
         check (std::abs (view.selectionFrom() - room.from) < 1.0e-6 && view.selectionLength() == room.length, "a click on the mark of the room selects it, to listen to it");

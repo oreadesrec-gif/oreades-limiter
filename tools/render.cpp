@@ -233,6 +233,10 @@ int selfTest()
         analyse (source, file);
         const auto quiet = quietOf ({ &file });
         std::printf ("      room: %.1f LUFS from %.1f s for %.1f s; held under %.0f\n", file.room.loudness, file.room.from, file.room.length, quiet.floor);
+        double drawn = 0.0, power = 0.0;
+        for (float p : file.power) drawn += (double) p * file.bucket;
+        for (float v : l) power += (double) v * v;
+        check (std::abs (drawn / power - 1.0) < 1.0e-4, "the average level that is drawn is that of the file");
         check (file.room.found() && std::abs (file.room.from - 6.0) < 0.35 && std::abs (file.room.length - 3.0) < 0.6 && quiet.floor > file.room.loudness + 2.9 && quiet.floor < file.room.loudness + 4.1,
                "the room is found in the pause: not in a softer note, nor in the fade");
     }

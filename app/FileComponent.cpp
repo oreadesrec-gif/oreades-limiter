@@ -8,6 +8,11 @@ namespace offline = limiter::offline;
 namespace
 {
 constexpr float kCutRange = 6.0f;   // dB of reduction down the lane under the waveform
+constexpr double kLevels[] { 0.0, -6.0, -12.0, -20.0, -30.0, -40.0 };   // marked beside the waveform
+
+/** The two shades of the waveform: its peaks, and the average level in front of them. */
+juce::Colour peakShade() { return ui::isMorning() ? juce::Colour (0xff8fb3bb) : juce::Colour (0xff6f7cab); }
+juce::Colour meanShade() { return ui::isMorning() ? juce::Colour (0xff2b5c6b) : juce::Colour (0xffe6e2e6); }
 
 offline::fs::path toPath (const juce::File& f)
 {
@@ -34,9 +39,20 @@ juce::String duration (double seconds) { return seconds < 1.0 ? juce::String (ju
 }
 
 //==============================================================================
-void WaveView::setFile (const Analysis* a)
+/** The sum of the power up to each point: the mean over any stretch is then two readings. */
+static std::vector<double> summed (const std::vector<float>& power)
+{
+    std::vector<double> sum (power.size() + 1, 0.0);
+    for (size_t i = 0; i < power.size(); ++i) sum[i + 1] = sum[i] + (double) power[i];
+    return sum;
+}
+
+void WaveView::setFile (const Analysis* a, const offline::fs::path& path)
 {
     file = a;
+    filePath = path;
+    fileSamples = {};
+    fileSum = a != nullptr ? summed (a->power) : std::vector<double>();
     filePeak = 1.0e-6f;
     if (file != nullptr)
         for (size_t i = 0; i < file->high.size(); ++i) filePeak = juce::jmax (filePeak, file->high[i], -file->low[i]);
@@ -47,7 +63,50 @@ void WaveView::setFile (const Analysis* a)
     showAll();
 }
 
-void WaveView::setResult (const Result* r) { result = r; stale = true; redraw(); }
+void WaveView::setResult (const Result* r, const offline::fs::path& path)
+{
+    result = r;
+    masterPath = path;
+    masterSamples = {};
+    masterSum = r != nullptr ? summed (r->power) : std::vector<double>();
+    approach();
+    stale = true;
+    redraw();
+}
+
+WaveView::Samples WaveView::readSamples (const offline::fs::path& path, uint64_t start, uint64_t end)
+{
+    Samples s;
+    offline::WavIn in;
+    if (path.empty() || ! in.open (path).empty() || start >= in.frames) return s;
+    s.at = start;
+    in.seek (start);
+    std::vector<float> l (offline::kBlock), r (offline::kBlock);
+    const auto wanted = (size_t) (juce::jmin (end, in.frames) - start);
+    for (int got; s.channel[0].size() < wanted && (got = in.next (l.data(), r.data())) > 0;)
+    {
+        const auto n = (std::ptrdiff_t) juce::jmin ((size_t) got, wanted - s.channel[0].size());
+        s.channel[0].insert (s.channel[0].end(), l.begin(), l.begin() + n);
+        s.channel[1].insert (s.channel[1].end(), r.begin(), r.begin() + n);
+    }
+    return s;
+}
+
+void WaveView::approach()
+{
+    const bool was = near;
+    near = false;
+    if (file != nullptr && ! filePath.empty() && span < 0.001 * across())
+    {
+        const auto frame = [this] (double t) { return (uint64_t) juce::jlimit (0.0, (double) file->frames, t * file->rate); };
+        const auto first = frame (from - 4.0 / file->rate), last = frame (from + span + 4.0 / file->rate);
+        const auto wide = [&] (const offline::fs::path& path) { return readSamples (path, frame (from - span), frame (from + 2.0 * span)); };   // some more on both sides, to move in
+        if (! fileSamples.covers (first, last)) fileSamples = wide (filePath);
+        if (result != nullptr && ! masterSamples.covers (first, last)) masterSamples = wide (masterPath);
+        near = fileSamples.covers (first, last) && (result == nullptr || masterSamples.covers (first, last));
+    }
+    if (near != was) if (auto* window = getParentComponent()) window->repaint();   // the water is not at the same height
+}
 
 void WaveView::setLevels (double gainDb, double ceilingDb)
 {
@@ -91,27 +150,33 @@ float WaveView::yLoud (double lufs) const
     return (float) juce::jmap (juce::jlimit (loudFoot, loudTop, lufs), loudFoot, loudTop, (double) foot, (double) head);
 }
 
-float WaveView::yWave (double value) const { return horizon() - (float) value / amplitude() * (laneTop() - horizon()); }
+/** Between a linear scale, where a quiet passage is a flat line, and one in
+    decibels, where every passage looks the same. The signal itself is linear. */
+double WaveView::shape (double v) const { return near ? v : std::copysign (std::pow (std::abs (v), 0.6), v); }
+
+float WaveView::yWave (double value) const { return horizon() - (float) (shape (value) / shape (amplitude())) * (horizon() - waveTop()); }
 float WaveView::yOf (Handle h) const { return h == quiet ? yLoud (below) : h == room ? yLoud (floor) : yWave (ceiling); }
 
 double WaveView::valueAt (Handle h, float y) const
 {
-    if (h == top) return juce::Decibels::gainToDecibels (juce::jmax (0.01f, (horizon() - y) / (laneTop() - horizon()) * amplitude()));
+    if (h == top) return juce::Decibels::gainToDecibels (juce::jmax (0.01, std::pow (juce::jmax (0.0, (double) (horizon() - y) / (horizon() - waveTop()) * shape (amplitude())), near ? 1.0 : 1.0 / 0.6)));
     return juce::jmap ((double) y, (double) yLoud (loudFoot), (double) yLoud (loudTop), loudFoot, loudTop);
 }
 
 static juce::String levelText (WaveView::Handle h, double v)
 {
-    return h == WaveView::quiet ? "Quiet under " + number ((float) v, 0) + " LUFS" : h == WaveView::room ? "Room " + number ((float) v, 0) + " LUFS" : "Ceiling " + number ((float) v) + " dBTP";
+    return h == WaveView::quiet ? "Quiet " + number ((float) v, 0) : h == WaveView::room ? "Room " + number ((float) v, 0) : "Ceiling " + number ((float) v);
 }
 
+/** At the end of its line, beside the music and never on it. */
 juce::Rectangle<float> WaveView::pill (Handle h) const
 {
     if (h == nothing || file == nullptr || (h != top && ! quietShown)) return {};
-    // the two of the loudness stand side by side: they never hide each other
-    const float width = widthOf (font (12.5f, 600), levelText (h, valueOf (h))) + 22.0f, right = (float) getWidth() - (h == room ? 176.0f : 0.0f);
-    const float low = h == top ? loudnessHeight() : 0.0f, high = h == top ? horizon() - 24.0f : loudnessHeight() - 24.0f;
-    return { right - width, juce::jlimit (low, high, yOf (h) - (h == room ? 25.0f : 12.0f)), width, 24.0f };   // the room's stands on its line: under it is the mark
+    float y = yOf (h);
+    if (h != top)   // the two of the loudness make room for each other
+        if (const float middle = 0.5f * (yOf (quiet) + yOf (room)); yOf (room) - yOf (quiet) < 26.0f) y = h == quiet ? middle - 13.0f : middle + 13.0f;
+    const float low = h == top ? waveTop() - 12.0f : 20.0f, high = h == top ? horizon() - 24.0f : loudnessHeight() - 24.0f;
+    return { (float) across() + 4.0f, juce::jlimit (low, high, y - 12.0f), kTags - 8.0f, 24.0f };
 }
 
 WaveView::Handle WaveView::handleAt (juce::Point<float> p, bool pillsOnly) const
@@ -125,9 +190,9 @@ WaveView::Handle WaveView::handleAt (juce::Point<float> p, bool pillsOnly) const
 
 juce::Rectangle<float> WaveView::roomMark() const
 {
-    if (file == nullptr || ! file->room.found() || getWidth() <= 0) return {};
+    if (file == nullptr || ! file->room.found()) return {};
     const float a = xOf (file->room.from), b = xOf (file->room.from + file->room.length);
-    if (b < 0.0f || a > (float) getWidth()) return {};
+    if (b < 0.0f || a > (float) across()) return {};
     return juce::Rectangle<float> (juce::jmax (10.0f, b - a), 10.0f).withCentre ({ 0.5f * (a + b), yLoud (file->room.loudness) });
 }
 
@@ -135,9 +200,9 @@ juce::Rectangle<float> WaveView::roomMark() const
 const Event* WaveView::eventAt (juce::Point<float> p) const
 {
     if (result == nullptr || p.y < laneTop() || p.y > laneTop() + kLane) return nullptr;
-    const double t = from + span * p.x / juce::jmax (1, getWidth());
+    const double t = from + span * p.x / across();
     const Event* best = nullptr;
-    double nearest = 6.0 * span / juce::jmax (1, getWidth());
+    double nearest = 6.0 * span / across();
     for (const auto& e : result->events)
         if (const double away = juce::jmax (0.0, e.start - t, t - e.start - e.length); away < nearest) { nearest = away; best = &e; }
     return best;
@@ -181,6 +246,7 @@ void WaveView::setView (double newFrom, double newSpan)
 {
     span = juce::jlimit (0.005, total(), newSpan);
     from = juce::jlimit (0.0, total() - span, newFrom);
+    approach();
     stale = true;
     redraw();
 }
@@ -198,8 +264,8 @@ void WaveView::showEvent (const Event& e)
 
 void WaveView::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
 {
-    if (file == nullptr || getWidth() <= 0) return;
-    const double at = from + span * e.position.x / (double) getWidth();
+    if (file == nullptr) return;
+    const double at = from + span * e.position.x / (double) across();
     const double newSpan = span * std::pow (1.6, (double) -wheel.deltaY * 3.0);
     const double clamped = juce::jlimit (0.005, total(), newSpan);
     setView (at - (at - from) * clamped / span - (double) wheel.deltaX * span * 0.5, clamped);
@@ -214,7 +280,7 @@ void WaveView::mouseMove (const juce::MouseEvent& e)
     hover = e.position;
     over = handleAt (e.position);
     strip();
-    if (over != was || onRoomMark() != wasOnRoom) repaint(); else repaint (0, 0, getWidth(), 20);
+    if (over != was || onRoomMark() != wasOnRoom) repaint(); else { repaint (0, 0, getWidth(), 20); repaint (0, juce::roundToInt (loudnessHeight()), getWidth(), 24); }
     setMouseCursor (over != nothing ? juce::MouseCursor::UpDownResizeCursor
                     : roomMark().expanded (4.0f).contains (e.position) || eventAt (e.position) != nullptr ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
 }
@@ -274,7 +340,7 @@ void WaveView::setPlace (double seconds)
 
 void WaveView::mouseDrag (const juce::MouseEvent& e)
 {
-    if (file == nullptr || getWidth() <= 0) return;
+    if (file == nullptr) return;
     hover = e.position;
     if (held != nothing)
     {
@@ -290,15 +356,16 @@ void WaveView::mouseDrag (const juce::MouseEvent& e)
         redraw();
         return;
     }
-    setView (dragFrom - span * e.getDistanceFromDragStartX() / (double) getWidth(), span);
+    setView (dragFrom - span * e.getDistanceFromDragStartX() / (double) across(), span);
 }
 
 /** Lowest and highest value of everything that falls on each pixel. */
 void WaveView::gather()
 {
     stale = false;
-    const auto w = (size_t) juce::jmax (0, getWidth());
-    for (auto* v : { &fileLow, &fileHigh, &masterLow, &masterHigh, &clipTop, &bandTop, &wideTop, &rideDb, &aroundAt, &briefLow, &briefHigh }) v->assign (w, 0.0f);
+    columns = (int) std::ceil ((float) across() * stillScale);
+    const auto w = (size_t) juce::jmax (0, columns);
+    for (auto* v : { &fileMean, &masterMean, &fileLow, &fileHigh, &masterLow, &masterHigh, &clipTop, &bandTop, &wideTop, &rideDb, &aroundAt, &briefLow, &briefHigh }) v->assign (w, 0.0f);
     heldAt.assign (w, 0);
     if (file == nullptr || w == 0 || file->rate <= 0.0) return;
 
@@ -313,18 +380,45 @@ void WaveView::gather()
             outLow[x] = lo; outHigh[x] = hi;
         }
     };
-    fill (file->low, file->high, file->bucket / file->rate, fileLow, fileHigh);
+    // the peaks, over four milliseconds at least: seen from near, a low note is not cut at each crossing of zero
+    const auto crest = [&] (const std::vector<float>& low, const std::vector<float>& high, double seconds, std::vector<float>& outLow, std::vector<float>& outHigh)
+    {
+        fill (low, high, seconds, outLow, outHigh);
+        const int reach = (int) std::ceil (0.002 * (double) w / span) - 1;
+        if (reach < 1) return;
+        const auto l = outLow, h = outHigh;
+        for (int x = 0; x < (int) w; ++x)
+            for (int k = juce::jmax (0, x - reach); k <= juce::jmin ((int) w - 1, x + reach); ++k) { outLow[(size_t) x] = juce::jmin (outLow[(size_t) x], l[(size_t) k]); outHigh[(size_t) x] = juce::jmax (outHigh[(size_t) x], h[(size_t) k]); }
+    };
+    // the average level, over a twentieth of a second at least
+    const auto mean = [&] (const std::vector<double>& sum, double seconds, std::vector<float>& out)
+    {
+        if (sum.size() < 2) return;
+        const double half = juce::jmax (0.025, 0.5 * span / (double) w);
+        for (size_t x = 0; x < w; ++x)
+        {
+            const double middle = from + span * ((double) x + 0.5) / (double) w, end = (double) (sum.size() - 1);
+            const auto a = (size_t) juce::jlimit (0.0, end - 1.0, (middle - half) / seconds), b = (size_t) juce::jlimit ((double) a + 1.0, end, (middle + half) / seconds);
+            out[x] = (float) std::sqrt (juce::jmax (0.0, sum[b] - sum[a]) / (double) (b - a));
+        }
+    };
+    crest (file->low, file->high, file->bucket / file->rate, fileLow, fileHigh);
+    mean (fileSum, file->bucket / file->rate, fileMean);
     if (! ride.gain.empty())   // the file as it enters the limiter: with its gain ride
         for (size_t x = 0; x < w; ++x)
         {
             const float g = ride.at ((uint64_t) juce::jmax (0.0, (from + span * ((double) x + 0.5) / (double) w) * file->rate));
-            fileLow[x] *= g; fileHigh[x] *= g;
+            fileLow[x] *= g; fileHigh[x] *= g; fileMean[x] *= g;
             rideDb[x] = 20.0f * std::log10 (juce::jmax (1.0e-4f, g));
         }
     for (size_t x = 0; x < w && ! around.empty(); ++x)
     {
         const auto last = around.size() - 1;
         const auto a = juce::jmin (last, (size_t) ((from + span * (double) x / (double) w) * 10.0)), b = juce::jlimit (a, last, (size_t) ((from + span * (double) (x + 1) / (double) w) * 10.0));
+        // seen from near, the line goes from one value to the next
+        const double place = juce::jlimit (0.0, (double) last, (from + span * ((double) x + 0.5) / (double) w) * 10.0 - 0.5);
+        const auto k = (size_t) place;
+        const float between = around[k] + (float) (place - (double) k) * (around[juce::jmin (last, k + 1)] - around[k]);
         aroundAt[x] = -100.0f; briefLow[x] = 0.0f; briefHigh[x] = -100.0f;
         for (size_t i = a; i <= b; ++i)
         {
@@ -333,9 +427,11 @@ void WaveView::gather()
             briefHigh[x] = juce::jmax (briefHigh[x], brief[i]);
             heldAt[x] |= (char) (around[i] < (float) floor);
         }
+        if (b <= a + 1) { aroundAt[x] = between; briefLow[x] = briefHigh[x] = brief[k] + (float) (place - (double) k) * (brief[juce::jmin (last, k + 1)] - brief[k]); }
     }
     if (result == nullptr) return;
-    fill (result->low, result->high, result->bucket / file->rate, masterLow, masterHigh);
+    crest (result->low, result->high, result->bucket / file->rate, masterLow, masterHigh);
+    mean (masterSum, result->bucket / file->rate, masterMean);
     std::vector<float> unused (w);
     const double stepSeconds = result->step / file->rate;
     fill (result->clipCurve, result->clipCurve, stepSeconds, unused, clipTop);
@@ -345,7 +441,7 @@ void WaveView::gather()
 
 float WaveView::loudnessHeight() const { return std::round (juce::jmax (200.0f, 0.40f * laneTop())); }
 float WaveView::laneTop() const { return (float) getHeight() - kAxis - kLane; }
-float WaveView::horizon() const { return std::round (0.5f * (loudnessHeight() + 8.0f + laneTop())); }
+float WaveView::horizon() const { return std::round (juce::jmap (near ? 0.5f : 0.86f, waveTop(), laneTop())); }
 
 static void drawPill (juce::Graphics& g, juce::Rectangle<float> r, const juce::String& t, bool hot)
 {
@@ -361,34 +457,33 @@ static void drawPill (juce::Graphics& g, juce::Rectangle<float> r, const juce::S
 void WaveView::paintLoudness (juce::Graphics& g)
 {
     const auto& ink = sky();
-    const int w = getWidth();
+    const int w = across();
     const float foot = yLoud (loudFoot);
 
-    g.setFont (font (11.5f, 500));   // the scale
     for (double v = std::floor (loudTop / 10.0) * 10.0; v > loudFoot + 2.0; v -= 10.0)
     {
         const float y = yLoud (v);
         if (y < 28.0f) continue;
-        g.setColour (ink.text.withAlpha (0.10f));
-        g.fillRect (32.0f, y - 0.5f, (float) w - 32.0f, 1.0f);
-        g.setColour (ink.dim);
-        g.drawText (number ((float) v, 0), juce::Rectangle<float> (6.0f, y - 8.0f, 26.0f, 16.0f), juce::Justification::centredLeft);
+        g.setColour (ink.text.withAlpha (0.09f));
+        g.fillRect (0.0f, y - 0.5f, (float) w, 1.0f);
     }
 
     juce::RectangleList<float> solid, moving, onlyRoom;
     juce::Path line, lifted;
     bool rides = false;
-    for (int x = 0; x < w; ++x)
+    const float pixel = 1.0f / stillScale;
+    for (int c = 0; c < columns; ++c)
     {
-        const auto i = (size_t) x;
+        const auto i = (size_t) c;
+        const float x = (float) c * pixel;
         const float low = yLoud (briefLow[i]), high = yLoud (briefHigh[i]);
-        solid.addWithoutMerging ({ (float) x, low, 1.0f, foot - low });
-        moving.addWithoutMerging ({ (float) x, high, 1.0f, low - high });
-        if (quietShown && heldAt[i]) onlyRoom.addWithoutMerging ({ (float) x, 22.0f, 1.0f, foot - 22.0f });
+        solid.addWithoutMerging ({ x, low, pixel, foot - low });
+        moving.addWithoutMerging ({ x, high, pixel, low - high });
+        if (quietShown && heldAt[i]) onlyRoom.addWithoutMerging ({ x, 22.0f, pixel, foot - 22.0f });
         const float y = yLoud (aroundAt[i]), z = yLoud (aroundAt[i] + rideDb[i]);
         rides |= std::abs (rideDb[i]) > 0.02f;
-        if (x == 0) { line.startNewSubPath (0.5f, y); lifted.startNewSubPath (0.5f, z); }
-        else        { line.lineTo ((float) x + 0.5f, y); lifted.lineTo ((float) x + 0.5f, z); }
+        if (c == 0) { line.startNewSubPath (x, y); lifted.startNewSubPath (x, z); }
+        else        { line.lineTo (x + 0.5f * pixel, y); lifted.lineTo (x + 0.5f * pixel, z); }
     }
     g.setColour (ink.text.withAlpha (0.20f));
     g.fillRectList (solid);
@@ -397,7 +492,7 @@ void WaveView::paintLoudness (juce::Graphics& g)
     if (rides)
     {
         auto between = lifted;
-        for (int x = w - 1; x >= 0; --x) between.lineTo ((float) x + 0.5f, yLoud (aroundAt[(size_t) x]));
+        for (int c = columns - 1; c >= 0; --c) between.lineTo (((float) c + 0.5f) * pixel, yLoud (aroundAt[(size_t) c]));
         between.closeSubPath();
         g.setColour (ink.raised.withAlpha (0.34f));
         g.fillPath (between);
@@ -423,7 +518,7 @@ void WaveView::paintLoudness (juce::Graphics& g)
         const auto t = "Room heard here, " + number (std::round ((float) file->room.loudness), 0) + " LUFS";
         g.setFont (font (12.0f, 600));
         const float width = widthOf (font (12.0f, 600), t) + 12.0f;
-        const bool toTheLeft = mark.getRight() + 6.0f + width > (float) w - (quietShown ? 300.0f : 0.0f) && mark.getX() - 6.0f - width > 28.0f;
+        const bool toTheLeft = mark.getRight() + 6.0f + width > (float) w && mark.getX() - 6.0f - width > 28.0f;
         const auto label = juce::Rectangle<float> (toTheLeft ? mark.getX() - 6.0f - width : mark.getRight() + 6.0f, juce::jmin (foot - 18.0f, quietShown && std::abs (yLoud (floor) - mark.getCentreY()) < 26.0f ? juce::jmax (mark.getCentreY() - 9.0f, yLoud (floor) + 2.0f) : mark.getCentreY() - 9.0f), width, 18.0f);
         g.setColour (ink.bg.withAlpha (0.6f));
         g.fillRoundedRectangle (label, 9.0f);
@@ -433,7 +528,7 @@ void WaveView::paintLoudness (juce::Graphics& g)
 
     g.setFont (font (12.5f, 600));
     g.setColour (ink.text);
-    g.drawText ("Loudness", juce::Rectangle<float> (6.0f, 0.0f, 80.0f, 18.0f), juce::Justification::centredLeft);
+    g.drawText ("Loudness", juce::Rectangle<float> (8.0f, 2.0f, 80.0f, 18.0f), juce::Justification::centredLeft);
     g.setFont (font (12.5f, 500));
     if (rides || ! ride.gain.empty())
     {
@@ -441,70 +536,166 @@ void WaveView::paintLoudness (juce::Graphics& g)
         for (float v : ride.gain) { const float d = 20.0f * std::log10 (juce::jmax (1.0e-4f, v)); most = juce::jmax (most, d); least = juce::jmin (least, d); }
         g.setColour (ink.raised);
         g.drawText (least < -0.05f ? "Gain from " + number (least) + " to +" + juce::String (most, 1) + " dB" : "Raised by " + juce::String (most, 1) + " dB at most",
-                    juce::Rectangle<float> ((float) w - 240.0f, 0.0f, 240.0f, 18.0f), juce::Justification::centredRight);
+                    juce::Rectangle<float> ((float) getWidth() - 248.0f, 2.0f, 240.0f, 18.0f), juce::Justification::centredRight);
     }
 }
 
-/** The file as a range of mountains on a lake: what is above zero, and its
-    reflection below. The master stands in front of the file it comes from. */
+void WaveView::paintScale (juce::Graphics& g, int width) const
+{
+    if (file == nullptr) return;
+    g.setColour (sky().dim);
+    g.setFont (font (11.5f, 500));
+    const auto put = [&] (float y, const juce::String& t) { g.drawText (t, juce::Rectangle<float> (0.0f, y - 8.0f, (float) width, 16.0f), juce::Justification::centredRight); };
+    for (double v = std::floor (loudTop / 10.0) * 10.0; v > loudFoot + 2.0; v -= 10.0)
+        if (const float y = yLoud (v); y >= 28.0f) put (y, number ((float) v, 0));
+    float last = 0.0f;
+    for (double v : kLevels)
+        if (const float y = yWave (juce::Decibels::decibelsToGain (v)); y > waveTop() && y - last >= 14.0f && horizon() - y > 10.0f) { put (y, number ((float) v, 0)); last = y; }
+}
+
+/** What stands beside the name of the waveform, to read its colours. */
+static void drawKeys (juce::Graphics& g, float x, float y, std::initializer_list<std::pair<juce::Colour, const char*>> keys)
+{
+    g.setFont (font (12.0f, 500));
+    for (const auto& [colour, name] : keys)
+    {
+        g.setColour (colour);
+        g.fillRoundedRectangle (x, y + 5.0f, 9.0f, 9.0f, 2.5f);
+        g.setColour (sky().dim);
+        const float width = widthOf (font (12.0f, 500), name);
+        g.drawText (name, juce::Rectangle<float> (x + 14.0f, y, width + 6.0f, 18.0f), juce::Justification::centredLeft);
+        x += width + 28.0f;
+    }
+}
+
+/** The music as mountains: the peaks, in front of them the average level, and on
+    the water a short reflection. The master stands in front of the file it comes from. */
+void WaveView::paintMountains (juce::Graphics& g)
+{
+    const float shore = horizon(), pixel = 1.0f / stillScale, level = (float) ceiling, g1 = (float) gain;
+    const float shallow = (laneTop() - shore - 4.0f) / (shore - waveTop());
+    const auto range = [&] (const std::vector<float>& low, const std::vector<float>& high, const std::vector<float>* mean, float times, float strength)
+    {
+        juce::RectangleList<float> peaks, body, peaksBelow, bodyBelow;
+        for (int c = 0; c < columns; ++c)
+        {
+            const auto i = (size_t) c;
+            const float x = (float) c * pixel, peak = juce::jmax (high[i], -low[i]) * times, up = juce::jmax (0.5f, shore - yWave (peak));
+            peaks.addWithoutMerging ({ x, shore - up, pixel, up });
+            peaksBelow.addWithoutMerging ({ x, shore + 1.0f, pixel, up * shallow });
+            if (mean == nullptr) continue;
+            const float in = juce::jmax (0.5f, shore - yWave (juce::jmin (peak, (*mean)[i] * times)));
+            body.addWithoutMerging ({ x, shore - in, pixel, in });
+            bodyBelow.addWithoutMerging ({ x, shore + 1.0f, pixel, in * shallow });
+        }
+        const auto far = peakShade().withMultipliedAlpha (strength), front = meanShade().withMultipliedAlpha (strength);
+        g.setGradientFill (juce::ColourGradient (far.brighter (0.12f), 0.0f, waveTop(), far.darker (0.18f), 0.0f, shore, false));
+        g.fillRectList (peaks);
+        g.setColour (far.withMultipliedAlpha (0.24f));
+        g.fillRectList (peaksBelow);
+        g.setGradientFill (juce::ColourGradient (front, 0.0f, 0.5f * (waveTop() + shore), front.interpolatedWith (far, 0.28f), 0.0f, shore, false));
+        g.fillRectList (body);
+        g.setColour (front.withMultipliedAlpha (0.16f));
+        g.fillRectList (bodyBelow);
+    };
+    if (result == nullptr) range (fileLow, fileHigh, &fileMean, g1, 1.0f);
+    else { range (fileLow, fileHigh, nullptr, g1, 0.4f); range (masterLow, masterHigh, &masterMean, 1.0f, 1.0f); }
+
+    juce::RectangleList<float> above;   // what stands over the ceiling, wide enough to be seen when it stands alone
+    const float line = yWave (level);
+    for (int c = 0; c < columns; ++c)
+        if (const float peak = juce::jmax (fileHigh[(size_t) c], -fileLow[(size_t) c]) * g1; peak > level)
+            above.add ({ juce::jmax (0.0f, (float) c * pixel - 0.5f), yWave (peak), pixel + 1.0f, line - yWave (peak) });
+    g.setColour (sky().cut);
+    g.fillRectList (above);
+    drawKeys (g, 84.0f, loudnessHeight() + 3.0f, { { peakShade(), "peaks" }, { meanShade(), "average" } });
+}
+
+/** Seen from near: the signal itself, above and below zero, each channel. */
+void WaveView::paintSignal (juce::Graphics& g)
+{
+    const int w = across();
+    const float pixel = 1.0f / stillScale;
+    const double perColumn = span * file->rate / juce::jmax (1, columns);
+    const auto draw = [&] (const Samples& s, bool isFile, int channel, juce::Colour colour)
+    {
+        const auto& v = s.channel[(size_t) channel];
+        const auto value = [&] (uint64_t frame) { return v[(size_t) (frame - s.at)] * (isFile ? (float) gain * (ride.gain.empty() ? 1.0f : ride.at (frame)) : 1.0f); };
+        const uint64_t end = s.at + v.size(), first = juce::jmax (s.at, (uint64_t) juce::jmax (0.0, from * file->rate - 1.0));
+        g.setColour (colour);
+        if (perColumn > 2.0)
+        {
+            juce::RectangleList<float> all;
+            for (int c = 0; c < columns; ++c)   // each column starts where the last one ended
+            {
+                const auto a = juce::jmax (first, (uint64_t) (from * file->rate + c * perColumn)), b = juce::jmin (end, (uint64_t) (from * file->rate + (c + 1) * perColumn) + 1);
+                if (a >= b) continue;
+                float lo = value (a), hi = lo;
+                for (auto f = a + 1; f < b; ++f) { const float x = value (f); lo = juce::jmin (lo, x); hi = juce::jmax (hi, x); }
+                all.addWithoutMerging ({ (float) c * pixel, yWave (hi) - 0.6f, pixel, yWave (lo) - yWave (hi) + 1.2f });
+            }
+            g.fillRectList (all);
+            return;
+        }
+        juce::Path line;
+        for (auto f = first; f < end; ++f)
+        {
+            const juce::Point<float> p (xOf ((double) f / file->rate), yWave (value (f)));
+            if (f == first) line.startNewSubPath (p); else line.lineTo (p);
+            if (p.x > (float) w) break;
+        }
+        g.strokePath (line, juce::PathStrokeType (1.5f, juce::PathStrokeType::curved));
+    };
+    const int channels = file->channels > 1 ? 2 : 1;
+    const juce::Colour shades[] { meanShade(), peakShade().brighter (isMorning() ? 0.0f : 0.25f) };
+    const auto cutShade = sky().cut;
+    g.setColour (sky().text.withAlpha (0.25f));
+    g.fillRect (0.0f, horizon() - 0.5f, (float) w, 1.0f);
+    g.fillRect (0.0f, yWave (-ceiling) - 0.5f, (float) w, 1.0f);
+    g.saveState();
+    g.reduceClipRegion (0, juce::roundToInt (waveTop()) - 2, w, juce::roundToInt (laneTop() - waveTop()) + 2);
+    if (result != nullptr)
+    {
+        for (int c = channels; --c >= 0;) draw (fileSamples, true, c, cutShade);
+        for (int c = channels; --c >= 0;) draw (masterSamples, false, c, shades[c]);
+    }
+    else
+    {
+        for (int c = channels; --c >= 0;) draw (fileSamples, true, c, shades[c]);
+        juce::RectangleList<int> over_;
+        over_.add (0, 0, w, juce::roundToInt (yWave (ceiling)));
+        over_.add (0, juce::roundToInt (yWave (-ceiling)), w, getHeight());
+        g.reduceClipRegion (over_);
+        for (int c = channels; --c >= 0;) draw (fileSamples, true, c, cutShade);
+    }
+    g.restoreState();
+    if (channels > 1) drawKeys (g, 84.0f, loudnessHeight() + 3.0f, { { shades[0], "left" }, { shades[1], "right" }, { cutShade, result != nullptr ? "removed" : "over" } });
+    else              drawKeys (g, 84.0f, loudnessHeight() + 3.0f, { { shades[0], "signal" }, { cutShade, result != nullptr ? "removed" : "over" } });
+}
+
+/** The picture: the loudness, the waveform, what each stage took, the time. */
 void WaveView::paintStill (juce::Graphics& g)
 {
     const auto& [text, dim, line, field, bg, music, cut, wide, clipped, raised] = sky();
     if (stale) gather();
 
-    const int w = getWidth();
-    const float rideLane = loudnessHeight() + 8.0f, lane = laneTop(), centre = horizon(), bottom = lane + kLane;
-    const auto yFor = [this] (float v) { return yWave (v); };
-    const auto g1 = (float) gain, level = (float) ceiling;
-
-    // the light on the slopes: the summits have it last
-    using C = juce::Colour;
-    const bool morning = isMorning();
-    const auto summit = morning ? C (0xff7b9da4) : C (0xff2c304c), slope = morning ? C (0xff4d7480) : C (0xff20263f), foot = morning ? C (0xff244a58) : C (0xff161c30);
-    const auto water = [&] (float strength) { juce::ColourGradient c (foot.withAlpha (0.75f * strength), 0.0f, centre, slope.withAlpha (0.55f * strength), 0.0f, lane, false); return c; };
-    const auto rock = [&] (float strength)
-    {
-        juce::ColourGradient c (summit.withAlpha (strength), 0.0f, rideLane, foot.withAlpha (strength), 0.0f, centre, false);
-        c.addColour (0.55, slope.withAlpha (strength));
-        return c;
-    };
-    const auto range = [&] (const std::vector<float>& low, const std::vector<float>& high, float times, float strength)
-    {
-        juce::RectangleList<float> up, down, crest;
-        for (int x = 0; x < w; ++x)
-        {
-            const float hi = juce::jmax (0.0f, high[(size_t) x]) * times, lo = juce::jmin (0.0f, low[(size_t) x]) * times;
-            up.addWithoutMerging ({ (float) x, yFor (hi), 1.0f, juce::jmax (0.5f, centre - yFor (hi)) });
-            down.addWithoutMerging ({ (float) x, centre, 1.0f, juce::jmax (0.5f, yFor (lo) - centre) });
-            // the edge that has the light: down to the lower of its neighbours
-            const float next = times * juce::jmax (0.0f, juce::jmin (high[(size_t) juce::jmax (0, x - 1)], high[(size_t) juce::jmin (w - 1, x + 1)]));
-            crest.addWithoutMerging ({ (float) x, yFor (hi), 1.0f, juce::jlimit (1.2f, 14.0f, yFor (next) - yFor (hi)) });
-        }
-        g.setGradientFill (rock (strength));
-        g.fillRectList (up);
-        g.setGradientFill (water (strength));
-        g.fillRectList (down);
-        g.setColour ((morning ? C (0xffffffff) : C (0xffffe0cc)).withAlpha ((morning ? 0.35f : 0.45f) * strength));
-        g.fillRectList (crest);
-    };
-    range (fileLow, fileHigh, g1, result != nullptr ? 0.42f : 1.0f);
-    if (result != nullptr) range (masterLow, masterHigh, 1.0f, 1.0f);
-
-    // what stands over the ceiling
-    juce::RectangleList<float> above, beneath;
-    for (int x = 0; x < w; ++x)
-    {
-        const float lo = fileLow[(size_t) x] * g1, hi = fileHigh[(size_t) x] * g1;
-        if (hi > level) above.addWithoutMerging ({ (float) x, yFor (hi), 1.0f, yFor (level) - yFor (hi) });
-        if (lo < -level) beneath.addWithoutMerging ({ (float) x, yFor (-level), 1.0f, yFor (lo) - yFor (-level) });
-    }
-    g.setColour (cut);
-    g.fillRectList (above);
-    g.setColour (ground().cut.withAlpha (0.7f));
-    g.fillRectList (beneath);
-    g.setColour (ground().text.withAlpha (0.28f));
-    g.fillRect (0.0f, yFor (-level) - 0.5f, (float) w, 1.0f);
+    const int w = across();
+    const float lane = laneTop(), bottom = lane + kLane;
+    // an even ground: the sky is only a hint behind it
+    g.setColour (isMorning() ? juce::Colour (0xe6faf7ef) : juce::Colour (0xe8101527));
+    g.fillRoundedRectangle (0.0f, 0.0f, (float) getWidth(), lane, 10.0f);
     paintLoudness (g);
+
+    for (double dB : kLevels)
+        if (const float y = yWave (juce::Decibels::decibelsToGain (dB)); y > waveTop() && (near || horizon() - y > 10.0f))
+        {
+            g.setColour (text.withAlpha (0.09f));
+            g.fillRect (0.0f, y - 0.5f, (float) w, 1.0f);
+        }
+    if (near) paintSignal (g); else paintMountains (g);
+    g.setFont (font (12.5f, 600));
+    g.setColour (text);
+    g.drawText ("Waveform", juce::Rectangle<float> (8.0f, loudnessHeight() + 3.0f, 80.0f, 18.0f), juce::Justification::centredLeft);
 
     // what each stage took, hanging from the top of its lane
     const auto& earth = ground();
@@ -515,8 +706,8 @@ void WaveView::paintStill (juce::Graphics& g)
         const auto bar = [&] (const std::vector<float>& values, juce::Colour c)
         {
             juce::RectangleList<float> all;
-            for (int x = 0; x < w; ++x)
-                if (values[(size_t) x] > 0.005f) all.addWithoutMerging ({ (float) x, lane, 1.0f, juce::jmax (1.0f, (kLane - 18.0f) * juce::jmin (values[(size_t) x], kCutRange) / kCutRange) });
+            for (int x = 0; x < columns; ++x)
+                if (values[(size_t) x] > 0.005f) all.addWithoutMerging ({ (float) x / stillScale, lane, 1.0f / stillScale, juce::jmax (1.0f, (kLane - 18.0f) * juce::jmin (values[(size_t) x], kCutRange) / kCutRange) });
             g.setColour (c);
             g.fillRectList (all);
         };
@@ -535,7 +726,7 @@ void WaveView::paintStill (juce::Graphics& g)
     if (selected)
     {
         const float x0 = (float) ((selectedFrom - from) / span * w), x1 = (float) ((selectedFrom + selectedLength - from) / span * w);
-        g.setColour (juce::Colours::white.withAlpha (morning ? 0.30f : 0.13f));
+        g.setColour (juce::Colours::white.withAlpha (isMorning() ? 0.30f : 0.13f));
         g.fillRect (x0 - 2.0f, 0.0f, juce::jmax (4.0f, x1 - x0 + 4.0f), bottom);
     }
 
@@ -552,7 +743,7 @@ void WaveView::paintStill (juce::Graphics& g)
         const int minutes = (int) (t / 60.0);
         const double seconds = t - 60.0 * minutes;
         g.setColour (earth.dim);
-        g.drawText (juce::String (minutes) + ":" + (tick < 1.0 ? juce::String (seconds, tick < 0.01 ? 3 : 2).paddedLeft ('0', tick < 0.01 ? 6 : 5) : juce::String ((int) std::lround (seconds)).paddedLeft ('0', 2)),
+        if (x + 50.0f < (float) getWidth()) g.drawText (juce::String (minutes) + ":" + (tick < 1.0 ? juce::String (seconds, tick < 0.01 ? 3 : 2).paddedLeft ('0', tick < 0.01 ? 6 : 5) : juce::String ((int) std::lround (seconds)).paddedLeft ('0', 2)),
                     juce::Rectangle<float> (x + 4.0f, bottom + 3.0f, 80.0f, 14.0f), juce::Justification::centredLeft);
     }
 }
@@ -570,11 +761,12 @@ void WaveView::paint (juce::Graphics& g)
         g.drawText ("Drop a WAV file here, or press Open", getLocalBounds().withHeight (juce::roundToInt (horizon()) - 10), juce::Justification::centred);
         return;
     }
-    const int w = getWidth();
+    const int w = across();
     const float scale = juce::jmax (1.0f, g.getInternalContext().getPhysicalPixelScaleFactor());
     if (! still.isValid() || std::abs (scale - stillScale) > 1.0e-4f)
     {
-        still = juce::Image (juce::Image::ARGB, juce::jmax (1, (int) std::ceil ((float) w * scale)), juce::jmax (1, (int) std::ceil ((float) getHeight() * scale)), true);
+        if (std::abs (scale - stillScale) > 1.0e-4f || columns == 0) stale = true;
+        still = juce::Image (juce::Image::ARGB, juce::jmax (1, (int) std::ceil ((float) getWidth() * scale)), juce::jmax (1, (int) std::ceil ((float) getHeight() * scale)), true);
         stillScale = scale;
         juce::Graphics picture (still);
         picture.addTransform (juce::AffineTransform::scale (scale));
@@ -582,20 +774,23 @@ void WaveView::paint (juce::Graphics& g)
     }
     g.drawImageTransformed (still, juce::AffineTransform::scale (1.0f / scale));
 
-    const float foot = yLoud (loudFoot);
     if (onRoomMark()) { g.setColour (ink.wide); g.fillRoundedRectangle (roomMark().withSizeKeepingCentre (roomMark().getWidth(), 8.0f), 4.0f); }
     g.setFont (font (12.5f, 500));
-    if (hover && held == nothing && hover->y < laneTop() && w > 0)   // read under the mouse
+    if (hover && held == nothing && hover->y < laneTop())   // read under the mouse
     {
-        const auto i = (size_t) juce::jlimit (0, w - 1, juce::roundToInt (hover->x));
+        const auto i = columnAt (hover->x);
         g.setColour (ink.text.withAlpha (0.35f));
-        g.fillRect ((float) i, 22.0f, 1.0f, foot - 22.0f);
-        const double t = timeAt ((float) i);
+        g.fillRect (hover->x - 0.5f, 22.0f, 1.0f, laneTop() - 22.0f);
+        const double t = timeAt (hover->x);
         g.setColour (ink.dim);
         g.drawText (juce::String ((int) (t / 60.0)) + ":" + juce::String (std::fmod (t, 60.0), 1).paddedLeft ('0', 4) + "    " + dbText (aroundAt[i]) + " LUFS"
                       + (std::abs (rideDb[i]) > 0.05f ? ", then " + dbText (aroundAt[i] + rideDb[i]) : juce::String())
                       + (quietShown && heldAt[i] ? "    held: only the room" : ""),
-                    juce::Rectangle<float> (80.0f, 0.0f, 420.0f, 18.0f), juce::Justification::centredLeft);
+                    juce::Rectangle<float> (84.0f, 2.0f, 420.0f, 18.0f), juce::Justification::centredLeft);
+        const auto level = [] (float a) { return dbText (juce::Decibels::gainToDecibels (a, -100.0f)); };
+        const auto file_ = level (juce::jmax (fileHigh[i], -fileLow[i]) * (float) gain);
+        g.drawText (result != nullptr ? "peak " + file_ + " dB, master " + level (juce::jmax (masterHigh[i], -masterLow[i])) : "peak " + file_ + " dB",
+                    juce::Rectangle<float> (near ? 290.0f : 220.0f, loudnessHeight() + 3.0f, 300.0f, 18.0f), juce::Justification::centredLeft);
     }
     if (quietShown)
     {
@@ -604,10 +799,10 @@ void WaveView::paint (juce::Graphics& g)
             const float y = yOf (h);
             g.setColour (h == quiet ? ink.raised : ink.text.withAlpha (0.8f));
             const float thick = over == h || held == h ? 2.0f : 1.2f;
-            for (float x = 32.0f; x < (float) w; x += h == quiet ? 1.0e6f : 9.0f) g.fillRect (x, y - 0.5f * thick, h == quiet ? (float) w - 32.0f : 5.0f, thick);
+            for (float x = 0.0f; x < (float) w; x += h == quiet ? 1.0e6f : 9.0f) g.fillRect (x, y - 0.5f * thick, h == quiet ? (float) w : 5.0f, thick);
         }
     }
-    g.setColour (text.withAlpha (0.55f));
+    g.setColour (text.withAlpha (0.85f));
     g.fillRect (0.0f, yOf (top) - (over == top || held == top ? 1.0f : 0.5f), (float) w, over == top || held == top ? 2.0f : 1.0f);
     for (auto h : { quiet, room, top }) if (! pill (h).isEmpty()) drawPill (g, pill (h), levelText (h, valueOf (h)), over == h || held == h);
 
@@ -615,9 +810,9 @@ void WaveView::paint (juce::Graphics& g)
     {
         const float x = xOf (playedAt) - 0.75f, bottom = laneTop() + kLane;
         g.setColour (text);
-        g.fillRect (x, 0.0f, 1.5f, horizon());
+        g.fillRect (x, 0.0f, 1.5f, laneTop());
         g.setColour (ground().text);
-        g.fillRect (x, horizon(), 1.5f, bottom - horizon());
+        g.fillRect (x, laneTop(), 1.5f, bottom - laneTop());
     }
 }
 
@@ -776,6 +971,8 @@ FileComponent::FileComponent (bool withAudio) : audioWanted (withAudio)
     light.onClick = [this] { setMorning (! isMorning()); };
     addAndMakeVisible (light);
     addAndMakeVisible (wave);
+    addAndMakeVisible (scale);
+    wave.onRedraw = [this] { scale.repaint(); };
     addAndMakeVisible (list);
     addChildComponent (trackList);
     trackList.onChoose = [this] (int row) { chooseTrack (row); };
@@ -1154,10 +1351,10 @@ void FileComponent::showTrack (bool keepPlace)
     const bool wasPlaying = player.isPlaying();
     const auto* a = hasFile() ? items[(size_t) current].analysis.get() : nullptr;
     const auto* r = lastResult();
-    if (! keepPlace) wave.setFile (a);
+    if (! keepPlace) wave.setFile (a, a != nullptr ? toPath (items[(size_t) current].file) : offline::fs::path());
     planRide();
     wave.setRide (r != nullptr ? r->ride : planned);
-    wave.setResult (r);
+    wave.setResult (r, r != nullptr ? toPath (items[(size_t) current].master) : offline::fs::path());
     list.setEvents (r != nullptr ? r->events : std::vector<Event>(), midSide.getToggleState());
 
     Player::Sources s;
@@ -1917,8 +2114,9 @@ void FileComponent::resized()
     side = {};
     if (listShown) { side = r.removeFromRight (404); r.removeFromRight (18); }
     auto gutter = r.removeFromLeft (276);
-    r.removeFromLeft (16);
+    r.removeFromLeft (42);
     wave.setBounds (r);
+    scale.setBounds (r.withX (r.getX() - 38).withWidth (34));
 
     // --- beside each lane, what acts on it
     cards[0] = gutter.removeFromTop (juce::roundToInt (wave.loudnessHeight()));
