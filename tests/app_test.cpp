@@ -270,8 +270,10 @@ int main (int argc, char** argv)
         again.openProject (moved.getChildFile (project.getFileName()));
         waitFor();
         check (again.size() == 2 && again.item (0).file == moved.getChildFile (source.getFileName()) && ! again.hasUnsavedChanges(), "a folder that was copied opens with its own files");
-        moved.getChildFile (second.getFileName()).deleteFile();
-        source.getSiblingFile ("oreades-app-test.master.wav").copyFileTo (moved.getChildFile (source.getFileName()));
+        again.open (juce::Array<juce::File>());   // lets go of the files: Windows does not replace one that is being played
+        waitFor();
+        check (moved.getChildFile (second.getFileName()).deleteFile()
+               && source.getSiblingFile ("oreades-app-test.master.wav").copyFileTo (moved.getChildFile (source.getFileName())), "      (a file is replaced and another taken away)");
         again.openProject (moved.getChildFile (project.getFileName()));
         waitFor();
         check (again.size() == 2 && again.item (1).file == second && again.hasUnsavedChanges(), "a file that has changed since is noticed");
