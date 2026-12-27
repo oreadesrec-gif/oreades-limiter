@@ -23,7 +23,7 @@ public:
 private:
     struct Window : juce::DocumentWindow
     {
-        explicit Window (const juce::String& name) : DocumentWindow (name, ui::bg, DocumentWindow::allButtons)
+        explicit Window (const juce::String& name) : DocumentWindow (name, ui::groundColour(), DocumentWindow::allButtons)
         {
             setUsingNativeTitleBar (true);
             setContentOwned (new app::FileComponent(), true);

@@ -85,6 +85,7 @@ struct WavIn
     /** Up to kBlock frames; a mono file fills both channels. */
     int next (float* left, float* right)
     {
+        if (raw.empty()) return 0;   // nothing was opened
         const int n = (int) std::min<uint64_t> (kBlock, frames - done);
         file.read ((char*) raw.data(), (std::streamsize) (n * channels * bytes));
         const int got = (int) (file.gcount() / (channels * bytes));

@@ -51,6 +51,13 @@ int main (int argc, char** argv)
     }
 
     app::FileComponent window (false);
+    if (argc > 1)   // the window before any file
+    {
+        juce::File f (juce::File::getCurrentWorkingDirectory().getChildFile (juce::String (argv[1]) + "-empty.png"));
+        f.deleteFile();
+        juce::FileOutputStream stream (f);
+        juce::PNGImageFormat().writeImageToStream (window.createComponentSnapshot (window.getLocalBounds()), stream);
+    }
     const auto wait = [&] { for (int i = 0; i < 3000 && window.busy(); ++i) { juce::Thread::sleep (10); window.poll(); } };
     window.open (source);
     wait();
@@ -61,6 +68,7 @@ int main (int argc, char** argv)
     const auto* result = window.lastResult();
     check (result != nullptr && result->peakOut <= -1.0 + 0.02 && ! result->events.empty(), "it is processed: the ceiling holds and the events are listed");
     check (window.masterFile().existsAsFile() && window.masterFile().withFileExtension ("txt").existsAsFile(), "the master and its report are written next to the file");
+    if (result == nullptr) { std::printf ("FAIL  no master: the rest cannot be tested\n"); return 1; }
     if (result != nullptr) std::printf ("      %d events, true peak %.2f dBTP\n", (int) result->events.size(), result->peakOut);
 
     const auto picture = [&] (const juce::String& name)
@@ -71,6 +79,9 @@ int main (int argc, char** argv)
         juce::FileOutputStream stream (f);
         juce::PNGImageFormat().writeImageToStream (window.createComponentSnapshot (window.getLocalBounds(), true, 1.5f), stream);
     };
+    window.setMorning (true);
+    picture ("-morning.png");
+    window.setMorning (false);
     picture (".png");
     if (result != nullptr && result->events.size() > 3)
     {

@@ -11,9 +11,11 @@ Au même endroit, `Oreades-File-Limiter-Windows` contient `Oreades File Limiter.
 
 ## Réglages
 
-La fenêtre montre trois réglages : **Gain**, **Ceiling** et **Raise quiet passages**. Les autres sont dans **Advanced**, en trois groupes dans l'ordre du signal : la remontée, l'écrêtage, le limiteur.
+La fenêtre est un paysage : la musique y forme une chaîne de montagnes, les graves à gauche, les aigus à droite, l'instant présent devant et les secondes passées au loin. En orange, ce que le limiteur retire de chaque crête ; cette hauteur est agrandie pour rester lisible, l'étiquette donne la valeur exacte et la fréquence.
 
-Le graphique **Time** montre les vingt dernières secondes : ce qui est remonté, ce que chaque étage retire, et les crêtes qui sortent. **Frequency** montre le spectre et ce qui est retiré à chaque bande.
+Trois réglages sont au sol : **Gain**, **Raise quiet passages** et **Selectivity**. Le plafond, **Ceiling**, se tire à la souris sur les crêtes de sortie, à droite ; un double-clic permet de le taper. Le reste est dans **Advanced**, en trois groupes dans l'ordre du signal : la remontée, l'écrêtage, le limiteur.
+
+Le soleil ou la lune, en haut à droite, passe de la lumière du matin à celle du crépuscule. Le choix vaut pour le plugin et pour l'application, et il est gardé d'une session à l'autre. Un clic sur les mesures les remet à zéro.
 
 **A / B** garde deux jeux de réglages, enregistrés avec la session. **Presets** propose des points de départ et enregistre les vôtres. Un préréglage fixe le caractère du limiteur ; il laisse le gain, le plafond et les niveaux propres au morceau (**under**, **room**). Les préréglages fournis viennent des mesures, pas encore d'une écoute.
 

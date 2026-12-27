@@ -1,59 +1,81 @@
 #pragma once
 #include "PluginProcessor.h"
 #include "Look.h"
+#include "Relief.h"
 #include "Fft.h"
 
-/** Spectrum entering the limiter, and what is being taken from it. */
-class SpectrumView : public juce::Component
+/** The window's landscape: the music entering the limiter as mountains, and in
+    ember what is taken from each crest. */
+class ReliefView : public juce::Component
 {
 public:
-    explicit SpectrumView (LimiterProcessor&);
+    explicit ReliefView (LimiterProcessor&);
     void refresh();
     void paint (juce::Graphics&) override;
 
-    /** Reductions in dB, positive. */
+    /** Reductions of the moment, in dB, positive. */
     float selectiveDb() const { return mostSelective; }
     float wideDb() const      { return wideNow; }
     float clipDb() const      { return clipNow; }
 
+    static constexpr int kFoot = 40;             // under the nearest crest: the frequencies
 private:
-    float xFor (float hz) const;
-    static constexpr int kSize = 8192, kPoints = 240;
+    static constexpr int kSize = 8192, kPoints = Relief::kPoints;
+    static constexpr double kEvery = 0.16;       // seconds from one crest to the next
     LimiterProcessor& processor;
     limiter::Fft fft { kSize };
     std::vector<float> history = std::vector<float> (kSize), re, im, window;
-    std::array<float, kPoints> level;
+    Relief relief;
+    Relief::Line level, taken;
     std::array<float, limiter::Engine::kBands> bands {}, sides {};
     float wideShown = 0.0f, wideNow = 0.0f, mostSelective = 0.0f, clipNow = 0.0f;
-    int writePos = 0;
+    int writePos = 0, silent = 0;
+    double lastPush = 0.0, step = 0.0;
+    juce::Image picture;
+    // the place where the bands take most: named, and not too nervous
+    float markDb = 0.0f, markHz = 0.0f, markX = 0.0f;
+    bool markSide = false;
+    int markHold = 0;
 };
 
-/** The last seconds, all in one place: what is raised, what is taken, what comes out. */
-class HistoryView : public juce::Component
+/** The figures. A click starts them again. */
+class Readings : public juce::Component, public juce::SettableTooltipClient
 {
 public:
-    struct Moment { float selective = 0.0f, wide = 0.0f, clip = 0.0f, raised = 0.0f, out = -100.0f; };   // dB; `out` is the peak
-    void add (const Moment&);
-    void set (bool ridingNow, float ceilingDb) { riding = ridingNow; ceiling = ceilingDb; }
-    void paint (juce::Graphics&) override;
-private:
-    static constexpr int kPoints = 600;      // twenty seconds
-    std::array<Moment, kPoints> moments {};
-    bool riding = false;
-    float ceiling = -1.0f;
-    int pos = 0;
-};
-
-class MeterView : public juce::Component, public juce::SettableTooltipClient
-{
-public:
-    explicit MeterView (LimiterProcessor&);
-    float refresh();                          // the peak since the last time, dB
+    explicit Readings (LimiterProcessor&);
+    void refresh (float takenDb, float clipDb);
+    void notePeak (float dB) { peakMax = juce::jmax (peakMax, dB); }
     void paint (juce::Graphics&) override;
     void mouseUp (const juce::MouseEvent&) override;
 private:
     LimiterProcessor& processor;
-    float shown[2] { -100.0f, -100.0f }, peakMax = -100.0f;
+    float peakMax = -100.0f, taken = 0.0f, clip = 0.0f;
+    int since = 0;
+};
+
+/** The peaks that come out, and the ceiling, which is moved on them. */
+class PeakView : public juce::Component, public juce::SettableTooltipClient
+{
+public:
+    explicit PeakView (LimiterProcessor&);
+    float refresh();                             // the peak since the last time, dB
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+    void mouseDoubleClick (const juce::MouseEvent&) override;
+    void lookAndFeelChanged() override;
+private:
+    static constexpr float kLow = -36.0f;
+    float yFor (float dB) const;
+    void place();
+    LimiterProcessor& processor;
+    juce::ParameterAttachment link;
+    juce::Label pill;
+    float ceiling = -1.0f, startedAt = -1.0f;
+    float shown[2] { -100.0f, -100.0f };
 };
 
 class LimiterEditor : public juce::AudioProcessorEditor, private juce::Timer
@@ -62,53 +84,49 @@ public:
     explicit LimiterEditor (LimiterProcessor&);
     ~LimiterEditor() override;
     void paint (juce::Graphics&) override;
+    void paintOverChildren (juce::Graphics&) override;
     void resized() override;
     void refresh();
     void showAdvanced (bool);
-    void showFrequency (bool);
+    void setMorning (bool);
 
 private:
     void timerCallback() override { refresh(); }
     void choosePreset();
     void savePreset();
 
-    struct Knob
-    {
-        juce::Slider slider;
-        juce::Label name, hint;
-        std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> link;
-    };
+    using Attachment = juce::AudioProcessorValueTreeState::SliderAttachment;
     struct Fine   // a setting of the advanced panel; its value says its name
     {
         juce::Slider slider;
-        std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> link;
+        std::unique_ptr<Attachment> link;
     };
 
-    static constexpr int kAdvanced = 142, kSimple = 562;
+    static constexpr int kAdvanced = 138, kSimple = 664, kControls = 114;
 
     LimiterProcessor& processor;
-    LimiterLook look;
-    SpectrumView spectrum;
-    HistoryView history;
-    MeterView meters;
+    LimiterLook skyLook { true }, groundLook { false };
+    ReliefView relief;
+    Readings readings;
+    PeakView peaks;
 
-    // in the head
+    // in the sky
     Choices listen, slots;
     juce::TextButton presets { "Presets" };
     juce::ToggleButton equal;
+    LightButton light;
 
-    // under the graph
-    Choices graph;
-    juce::TextButton advancedButton;
-
-    std::array<Knob, 3> knobs;                // gain, ceiling, raise
+    // on the ground
+    Fader gain { "Gain", "dB", 42.0f }, raise { "Raise quiet passages", "dB at most", 42.0f, Fader::leaf }, selectivity { "Selectivity", "%", 42.0f };
+    std::unique_ptr<Attachment> gainLink, raiseLink, selectivityLink;
     juce::ToggleButton liftOn;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> liftLink, midSideLink;
+    juce::TextButton advancedButton;
 
     // the advanced panel: three groups, in the order of the signal
     std::array<juce::Rectangle<int>, 3> cards;
     std::array<Fine, 4> lift;                 // under, strength, room, ahead
-    Fine clip, softness, selectivity, spared;
+    Fine clip, softness, spared;
     juce::ToggleButton midSide;
     juce::Label releaseName;
     Choices release;

@@ -74,16 +74,18 @@ int main (int argc, char** argv)
                 juce::FileOutputStream s (f);
                 juce::PNGImageFormat().writeImageToStream (editor->createComponentSnapshot (editor->getLocalBounds(), true, 1.5f), s);
             };
+            picture ("-opened");           // as it opens, before anything is touched
+            editor->setMorning (false);
             picture ({});
+            editor->setMorning (true);
+            picture ("-morning");
             editor->showAdvanced (true);
-            editor->showFrequency (true);
             picture ("-advanced");
             const auto size = editor->getLocalBounds();
-            editor->setSize (980, 622);   // as small as it goes
-            editor->showFrequency (false);
+            editor->setMorning (false);
+            editor->setSize (980, 544 + 138);   // as small as it goes
             picture ("-small");
             editor->setSize (size.getWidth(), size.getHeight());
-            editor->showFrequency (false);
             editor->showAdvanced (false);
         }
     }

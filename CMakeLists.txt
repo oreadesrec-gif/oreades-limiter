@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(OreadesLimiter VERSION 0.12.0 LANGUAGES C CXX)
+project(OreadesLimiter VERSION 0.13.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -29,7 +29,7 @@ else()
 endif()
 
 juce_add_binary_data(limiter_assets SOURCES
-    assets/Figtree-Regular.ttf assets/Figtree-Medium.ttf assets/Figtree-SemiBold.ttf)
+    assets/Figtree-Light.ttf assets/Figtree-Regular.ttf assets/Figtree-Medium.ttf assets/Figtree-SemiBold.ttf)
 set_target_properties(limiter_assets PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 juce_add_plugin(OreadesLimiter
@@ -44,7 +44,7 @@ juce_add_plugin(OreadesLimiter
     VST3_CATEGORIES Fx Mastering Dynamics
     COPY_PLUGIN_AFTER_BUILD FALSE)
 
-target_sources(OreadesLimiter PRIVATE src/PluginProcessor.cpp src/PluginEditor.cpp src/Look.cpp)
+target_sources(OreadesLimiter PRIVATE src/PluginProcessor.cpp src/PluginEditor.cpp src/Look.cpp src/Relief.cpp)
 
 target_compile_definitions(OreadesLimiter PUBLIC
     JUCE_WEB_BROWSER=0

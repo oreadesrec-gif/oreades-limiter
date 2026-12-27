@@ -160,60 +160,96 @@ void WaveView::gather()
     fill (result->wideCurve, result->wideCurve, stepSeconds, unused, wideTop);
 }
 
+float WaveView::rideHeight() const { return ride.gain.empty() ? 0.0f : 58.0f; }
+float WaveView::laneTop() const { return (float) getHeight() - kAxis - kLane; }
+float WaveView::horizon() const { return 0.5f * (rideHeight() + laneTop()); }
+
+/** The file as a range of mountains on a lake: what is above zero, and its
+    reflection below. The master stands in front of the file it comes from. */
 void WaveView::paint (juce::Graphics& g)
 {
-    const auto area = getLocalBounds().toFloat();
-    g.setColour (field);
-    g.fillRoundedRectangle (area, 6.0f);
+    const auto& [text, dim, line, field, bg, music, cut, wide, clipped, raised] = sky();
     if (file == nullptr)
     {
-        g.setColour (dim);
-        g.setFont (font (16.0f, 500));
-        g.drawText ("Drop a WAV file here, or press Open", getLocalBounds(), juce::Justification::centred);
+        g.setColour (text);
+        g.setFont (font (22.0f, 400));
+        g.drawText ("Drop a WAV file here, or press Open", getLocalBounds().withHeight (juce::roundToInt (horizon()) - 10), juce::Justification::centred);
         return;
     }
     if (stale) gather();
-    juce::Path rounded;
-    rounded.addRoundedRectangle (area, 6.0f);
-    g.saveState();
-    g.reduceClipRegion (rounded);
 
     const int w = getWidth();
-    const float axis = 20.0f, lane = 70.0f, rideLane = ride.gain.empty() ? 0.0f : 58.0f;
-    const float waveHeight = area.getHeight() - axis - lane - rideLane, centre = rideLane + 0.5f * waveHeight, bottom = rideLane + waveHeight + lane;
+    const float rideLane = rideHeight(), below = laneTop(), centre = horizon(), half = 0.5f * (below - rideLane), bottom = below + kLane;
     const float top = 1.06f * juce::jmax (1.0f, juce::jmax (filePeak, riddenPeak) * (float) gain);   // amplitude at the top edge
-    const auto yFor = [&] (float v) { return centre - v / top * 0.5f * waveHeight; };
+    const auto yFor = [&] (float v) { return centre - v / top * half; };
     const auto g1 = (float) gain, level = (float) ceiling;
 
-    // the file with its gain; what stands over the ceiling in the colour of what is removed
+    // the light on the slopes: the summits have it last
+    using C = juce::Colour;
+    const bool morning = isMorning();
+    const auto summit = morning ? C (0xff7b9da4) : C (0xff2c304c), slope = morning ? C (0xff4d7480) : C (0xff20263f), foot = morning ? C (0xff244a58) : C (0xff161c30);
+    const auto water = [&] (float strength) { juce::ColourGradient c (foot.withAlpha (0.75f * strength), 0.0f, centre, slope.withAlpha (0.55f * strength), 0.0f, below, false); return c; };
+    const auto rock = [&] (float strength)
+    {
+        juce::ColourGradient c (summit.withAlpha (strength), 0.0f, rideLane, foot.withAlpha (strength), 0.0f, centre, false);
+        c.addColour (0.55, slope.withAlpha (strength));
+        return c;
+    };
+    const auto range = [&] (const std::vector<float>& low, const std::vector<float>& high, float times, float strength)
+    {
+        juce::RectangleList<float> up, down, crest;
+        for (int x = 0; x < w; ++x)
+        {
+            const float hi = juce::jmax (0.0f, high[(size_t) x]) * times, lo = juce::jmin (0.0f, low[(size_t) x]) * times;
+            up.addWithoutMerging ({ (float) x, yFor (hi), 1.0f, juce::jmax (0.5f, centre - yFor (hi)) });
+            down.addWithoutMerging ({ (float) x, centre, 1.0f, juce::jmax (0.5f, yFor (lo) - centre) });
+            // the edge that has the light: down to the lower of its neighbours
+            const float next = times * juce::jmax (0.0f, juce::jmin (high[(size_t) juce::jmax (0, x - 1)], high[(size_t) juce::jmin (w - 1, x + 1)]));
+            crest.addWithoutMerging ({ (float) x, yFor (hi), 1.0f, juce::jlimit (1.2f, 14.0f, yFor (next) - yFor (hi)) });
+        }
+        g.setGradientFill (rock (strength));
+        g.fillRectList (up);
+        g.setGradientFill (water (strength));
+        g.fillRectList (down);
+        g.setColour ((morning ? C (0xffffffff) : C (0xffffe0cc)).withAlpha ((morning ? 0.35f : 0.45f) * strength));
+        g.fillRectList (crest);
+    };
+    range (fileLow, fileHigh, g1, result != nullptr ? 0.42f : 1.0f);
+    if (result != nullptr) range (masterLow, masterHigh, 1.0f, 1.0f);
+
+    // what stands over the ceiling
+    juce::RectangleList<float> over, under;
     for (int x = 0; x < w; ++x)
     {
         const float lo = fileLow[(size_t) x] * g1, hi = fileHigh[(size_t) x] * g1;
-        g.setColour (music.withAlpha (result != nullptr ? 0.38f : 0.85f));
-        g.fillRect ((float) x, yFor (hi), 1.0f, juce::jmax (1.0f, yFor (lo) - yFor (hi)));
-        g.setColour (ui::cut);
-        if (hi > level) g.fillRect ((float) x, yFor (hi), 1.0f, yFor (level) - yFor (hi));
-        if (lo < -level) g.fillRect ((float) x, yFor (-level), 1.0f, yFor (lo) - yFor (-level));
+        if (hi > level) over.addWithoutMerging ({ (float) x, yFor (hi), 1.0f, yFor (level) - yFor (hi) });
+        if (lo < -level) under.addWithoutMerging ({ (float) x, yFor (-level), 1.0f, yFor (lo) - yFor (-level) });
     }
-    if (result != nullptr)
+    g.setColour (cut);
+    g.fillRectList (over);
+    g.setColour (ground().cut.withAlpha (0.7f));
+    g.fillRectList (under);
+    g.setColour (text.withAlpha (0.55f));
+    g.fillRect (0.0f, yFor (level) - 0.5f, (float) w, 1.0f);
+    g.setColour (ground().text.withAlpha (0.28f));
+    g.fillRect (0.0f, yFor (-level) - 0.5f, (float) w, 1.0f);
     {
-        g.setColour (music.brighter (0.2f));
-        for (int x = 0; x < w; ++x)
-            g.fillRect ((float) x, yFor (masterHigh[(size_t) x]), 1.0f, juce::jmax (1.0f, yFor (masterLow[(size_t) x]) - yFor (masterHigh[(size_t) x])));
+        const auto t = number ((float) (20.0 * std::log10 (ceiling))) + " dBTP";
+        const auto f = font (12.0f, 600);
+        const auto pill = juce::Rectangle<float> (widthOf (f, t) + 18.0f, 22.0f).withRightX ((float) w).withY (juce::jmax (rideLane, yFor (level) - 11.0f));
+        g.setColour (text);
+        g.fillRoundedRectangle (pill, 11.0f);
+        g.setColour (morning ? C (0xfff3efe6) : C (0xff1a2236));
+        g.setFont (f);
+        g.drawText (t, pill, juce::Justification::centred);
     }
-    g.setColour (ui::cut.withAlpha (0.9f));
-    for (float v : { level, -level }) g.fillRect (0.0f, yFor (v), (float) w, 1.0f);
-    g.setFont (font (11.5f, 500));
-    g.drawText (number ((float) (20.0 * std::log10 (ceiling))) + " dBTP", juce::Rectangle<float> ((float) w - 96.0f, yFor (level) - 16.0f, 90.0f, 14.0f), juce::Justification::centredRight);
 
-    // the slow gain, above the waveform: up is louder
+    // the slow gain, in the sky: up is louder
     if (rideLane > 0.0f)
     {
-        float most = 6.0f; bool down = false;
-        for (float v : ride.gain) { const float d = 20.0f * std::log10 (juce::jmax (1.0e-4f, v)); most = juce::jmax (most, std::abs (d)); down |= d < -0.05f; }
-        const float zero = down ? 0.5f * rideLane : rideLane - 6.0f, scale = (zero - 8.0f) / most;
-        g.setColour (bg.withAlpha (0.55f));
-        g.fillRect (0.0f, 0.0f, (float) w, rideLane);
+        float most = 6.0f; bool lowers = false;
+        for (float v : ride.gain) { const float d = 20.0f * std::log10 (juce::jmax (1.0e-4f, v)); most = juce::jmax (most, std::abs (d)); lowers |= d < -0.05f; }
+        const float zero = lowers ? 0.5f * rideLane : rideLane - 6.0f, scale = (zero - 8.0f) / most;
         juce::Path curve;
         for (int x = 0; x < w; ++x)
         {
@@ -226,69 +262,73 @@ void WaveView::paint (juce::Graphics& g)
         body.closeSubPath();
         g.setColour (raised.withAlpha (0.25f));
         g.fillPath (body);
-        g.setColour (line.brighter (0.3f));
+        g.setColour (line);
         g.fillRect (0.0f, zero, (float) w, 1.0f);
         g.setColour (raised);
-        g.strokePath (curve, juce::PathStrokeType (1.6f));
-        g.setFont (font (11.5f, 500));
-        g.drawText ("Gain ride", juce::Rectangle<float> (10.0f, 4.0f, 90.0f, 14.0f), juce::Justification::centredLeft);
-        g.drawText ("+" + juce::String (most, 1) + " dB", juce::Rectangle<float> ((float) w - 70.0f, 4.0f, 64.0f, 14.0f), juce::Justification::centredRight);
+        g.strokePath (curve, juce::PathStrokeType (1.8f));
+        g.setFont (font (12.0f, 600));
+        g.drawText ("Gain ride", juce::Rectangle<float> (0.0f, 2.0f, 90.0f, 15.0f), juce::Justification::centredLeft);
+        g.drawText ("+" + juce::String (most, 1) + " dB", juce::Rectangle<float> ((float) w - 70.0f, 2.0f, 70.0f, 15.0f), juce::Justification::centredRight);
     }
 
     // what each stage took, hanging from the top of its lane
-    const float laneTop = rideLane + waveHeight;
-    g.setColour (bg.withAlpha (0.55f));
-    g.fillRect (0.0f, laneTop, (float) w, lane);
+    const auto& earth = ground();
+    g.setColour (earth.line);
+    g.fillRect (0.0f, below, (float) w, 1.0f);
     if (result != nullptr)
     {
         const auto bar = [&] (const std::vector<float>& values, juce::Colour c)
         {
-            g.setColour (c);
+            juce::RectangleList<float> all;
             for (int x = 0; x < w; ++x)
-                if (values[(size_t) x] > 0.005f) g.fillRect ((float) x, laneTop, 1.0f, juce::jmax (1.0f, (lane - 16.0f) * juce::jmin (values[(size_t) x], kCutRange) / kCutRange));
+                if (values[(size_t) x] > 0.005f) all.addWithoutMerging ({ (float) x, below, 1.0f, juce::jmax (1.0f, (kLane - 18.0f) * juce::jmin (values[(size_t) x], kCutRange) / kCutRange) });
+            g.setColour (c);
+            g.fillRectList (all);
         };
-        bar (bandTop, ui::cut.withAlpha (0.85f));
-        bar (wideTop, wide.withAlpha (0.8f));
-        bar (clipTop, clipped.withAlpha (0.8f));
+        bar (bandTop, earth.cut);
+        bar (wideTop, earth.wide);
+        bar (clipTop, earth.clipped);
     }
-    g.setFont (font (11.5f, 500));
-    auto legend = juce::Rectangle<float> (10.0f, laneTop + lane - 17.0f, 400.0f, 15.0f);
-    g.setColour (ui::cut);   g.drawText ("Targeted bands", legend.removeFromLeft (112.0f), juce::Justification::centredLeft);
-    g.setColour (wide);      g.drawText ("Wideband", legend.removeFromLeft (76.0f), juce::Justification::centredLeft);
-    g.setColour (clipped);   g.drawText ("Clip", legend.removeFromLeft (50.0f), juce::Justification::centredLeft);
-    g.setColour (dim);
-    g.drawText (number (-kCutRange, 0) + " dB", juce::Rectangle<float> ((float) w - 70.0f, laneTop + lane - 17.0f, 64.0f, 15.0f), juce::Justification::centredRight);
+    g.setFont (font (12.0f, 500));
+    auto legend = juce::Rectangle<float> (0.0f, below + kLane - 17.0f, 400.0f, 15.0f);
+    g.setColour (earth.cut);       g.drawText ("Targeted bands", legend.removeFromLeft (106.0f), juce::Justification::centredLeft);
+    g.setColour (earth.wide);      g.drawText ("Wideband", legend.removeFromLeft (76.0f), juce::Justification::centredLeft);
+    g.setColour (earth.clipped);   g.drawText ("Clip", legend.removeFromLeft (50.0f), juce::Justification::centredLeft);
+    g.setColour (earth.dim);
+    g.drawText (number (-kCutRange, 0) + " dB", juce::Rectangle<float> ((float) w - 70.0f, below + kLane - 17.0f, 70.0f, 15.0f), juce::Justification::centredRight);
 
     if (selected)
     {
         const float x0 = (float) ((selectedFrom - from) / span * w), x1 = (float) ((selectedFrom + selectedLength - from) / span * w);
-        g.setColour (ui::text.withAlpha (0.10f));
+        g.setColour (juce::Colours::white.withAlpha (morning ? 0.30f : 0.13f));
         g.fillRect (x0 - 2.0f, 0.0f, juce::jmax (4.0f, x1 - x0 + 4.0f), bottom);
     }
 
     if (playedAt >= from && playedAt <= from + span)
     {
-        g.setColour (ui::text);
-        g.fillRect ((float) ((playedAt - from) / span * w) - 0.5f, 0.0f, 1.5f, bottom);
+        const float x = (float) ((playedAt - from) / span * w) - 0.75f;
+        g.setColour (text);
+        g.fillRect (x, 0.0f, 1.5f, centre);
+        g.setColour (earth.text);
+        g.fillRect (x, centre, 1.5f, bottom - centre);
     }
 
     // time
     static const double steps[] { 0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 30, 60, 120, 300, 600, 1200 };
     double tick = steps[std::size (steps) - 1];
     for (double s : steps) if (span / s <= 10.0) { tick = s; break; }
-    g.setFont (font (11.0f));
+    g.setFont (font (12.0f, 500));
     for (double t = std::ceil (from / tick) * tick; t < from + span; t += tick)
     {
         const float x = (float) ((t - from) / span * w);
-        g.setColour (line.withAlpha (0.7f));
-        g.fillRect (x, 0.0f, 1.0f, bottom);
+        g.setColour (earth.line);
+        g.fillRect (x, bottom, 1.0f, 5.0f);
         const int minutes = (int) (t / 60.0);
         const double seconds = t - 60.0 * minutes;
-        g.setColour (dim);
+        g.setColour (earth.dim);
         g.drawText (juce::String (minutes) + ":" + (tick < 1.0 ? juce::String (seconds, tick < 0.01 ? 3 : 2).paddedLeft ('0', tick < 0.01 ? 6 : 5) : juce::String ((int) std::lround (seconds)).paddedLeft ('0', 2)),
                     juce::Rectangle<float> (x + 4.0f, bottom + 3.0f, 80.0f, 14.0f), juce::Justification::centredLeft);
     }
-    g.restoreState();
 }
 
 //==============================================================================
@@ -296,21 +336,17 @@ EventList::EventList()
 {
     auto& h = table.getHeader();
     const int flags = juce::TableHeaderComponent::visible | juce::TableHeaderComponent::sortable;
-    h.addColumn ("Time", 1, 74, 30, -1, flags);
-    h.addColumn ("Length", 2, 58, 30, -1, flags);
-    h.addColumn ("Over", 3, 52, 30, -1, flags);
-    h.addColumn ("Clip", 4, 52, 30, -1, flags);
+    h.addColumn ("Time", 1, 72, 30, -1, flags);
+    h.addColumn ("Length", 2, 56, 30, -1, flags);
+    h.addColumn ("Over", 3, 46, 30, -1, flags);
+    h.addColumn ("Clip", 4, 42, 30, -1, flags);
     h.addColumn ("Bands", 5, 52, 30, -1, flags);
-    h.addColumn ("At", 6, 62, 30, -1, flags);
-    h.addColumn ("Wide", 7, 52, 30, -1, flags);
+    h.addColumn ("At", 6, 68, 30, -1, flags);
+    h.addColumn ("Wide", 7, 46, 30, -1, flags);
     h.setSortColumnId (1, true);
-    h.setColour (juce::TableHeaderComponent::backgroundColourId, field);
-    h.setColour (juce::TableHeaderComponent::textColourId, dim);
-    h.setColour (juce::TableHeaderComponent::outlineColourId, line);
-    h.setColour (juce::TableHeaderComponent::highlightColourId, line);
-    table.setHeaderHeight (24);
-    table.setRowHeight (22);
-    table.setColour (juce::ListBox::backgroundColourId, field);
+    table.setHeaderHeight (28);
+    table.setRowHeight (24);
+    table.setColour (juce::ListBox::backgroundColourId, juce::Colours::transparentBlack);
     table.setColour (juce::ListBox::outlineColourId, juce::Colours::transparentBlack);
     addAndMakeVisible (table);
 }
@@ -371,7 +407,7 @@ void EventList::selectedRowsChanged (int row)
 
 void EventList::paintRowBackground (juce::Graphics& g, int, int, int, bool rowIsSelected)
 {
-    if (rowIsSelected) g.fillAll (line.brighter (0.15f));
+    if (rowIsSelected) g.fillAll (ground().line);
 }
 
 void EventList::paintCell (juce::Graphics& g, int row, int column, int width, int height, bool)
@@ -390,8 +426,9 @@ void EventList::paintCell (juce::Graphics& g, int row, int column, int width, in
         case 7: text = reduction (e.wide).upToFirstOccurrenceOf (" ", false, false); break;
         default: break;
     }
-    g.setColour (column == 1 ? ui::text : column == 4 ? clipped : column == 5 || column == 6 ? ui::cut : column == 7 ? wide : dim);
-    g.setFont (font (12.5f, column == 1 ? 500 : 400));
+    const auto& ink = ground();
+    g.setColour (column == 1 ? ink.text : column == 4 ? ink.clipped : column == 5 || column == 6 ? ink.cut : column == 7 ? ink.wide : ink.dim);
+    g.setFont (font (13.0f, column == 1 ? 500 : 400));
     g.drawText (text, 6, 0, width - 8, height, juce::Justification::centredLeft);
 }
 
@@ -399,52 +436,55 @@ void EventList::paintCell (juce::Graphics& g, int row, int column, int width, in
 namespace
 {
 // Where the figures of the track list start, from the right.
-constexpr int kColumns[] { 330, 248, 166, 84 };
-const char* const kColumnNames[] { "Original", "Master", "True peak", "Range" };
+constexpr int kColumns[] { 262, 198, 134, 68 }, kColumn = 60;
+const char* const kColumnNames[] { "LUFS in", "LUFS out", "True peak", "Range" };
 }
 
 TrackList::TrackList (const std::vector<Item>& all) : items (all)
 {
     list.setRowHeight (kRow);
-    list.setColour (juce::ListBox::backgroundColourId, field);
+    list.setColour (juce::ListBox::backgroundColourId, juce::Colours::transparentBlack);
     list.setColour (juce::ListBox::outlineColourId, juce::Colours::transparentBlack);
     addAndMakeVisible (list);
 }
 
 void TrackList::paint (juce::Graphics& g)
 {
-    g.setColour (dim);
-    g.setFont (font (11.5f));
+    g.setColour (ground().dim);
+    g.setFont (font (12.5f, 500));
     g.drawText ("Track", 6, 0, 200, kHead, juce::Justification::centredLeft);
-    for (int c = 0; c < 4; ++c) g.drawText (kColumnNames[c], getWidth() - kColumns[c], 0, 74, kHead, juce::Justification::centredRight);
+    for (int c = 0; c < 4; ++c) g.drawText (kColumnNames[c], getWidth() - kColumns[c], 0, kColumn, kHead, juce::Justification::centredRight);
 }
 
 void TrackList::paintListBoxItem (int row, juce::Graphics& g, int width, int height, bool rowIsSelected)
 {
     if (row < 0 || row >= (int) items.size()) return;
     const auto& it = items[(size_t) row];
-    if (rowIsSelected) g.fillAll (line.brighter (0.15f));
-    g.setColour (text);
-    g.setFont (font (12.5f, 500));
+    if (rowIsSelected) g.fillAll (ground().line);
+    g.setColour (ground().text);
+    g.setFont (font (13.0f, 500));
     g.drawText (juce::String (row + 1) + "   " + it.file.getFileNameWithoutExtension(), 6, 0, width - kColumns[0] - 6, height, juce::Justification::centredLeft);
     const juce::String none = utf8 ("\xe2\x80\x93");
-    const juce::String values[] { it.analysis != nullptr ? dbText (it.analysis->integrated) + " LUFS" : none,
-                                  it.result != nullptr ? dbText (it.result->lufsOut) + " LUFS" : none,
-                                  it.result != nullptr ? dbText (it.result->peakOut) + " dBTP" : none,
-                                  it.result != nullptr ? dbText (it.result->rangeOut) + " LU" : it.analysis != nullptr ? dbText (it.analysis->range) + " LU" : none };
+    const juce::String values[] { it.analysis != nullptr ? dbText (it.analysis->integrated) : none,
+                                  it.result != nullptr ? dbText (it.result->lufsOut) : none,
+                                  it.result != nullptr ? dbText (it.result->peakOut) : none,
+                                  it.result != nullptr ? dbText (it.result->rangeOut) : it.analysis != nullptr ? dbText (it.analysis->range) : none };
     for (int c = 0; c < 4; ++c)
     {
-        g.setColour (c == 1 ? text : dim);
-        g.setFont (font (12.5f, c == 1 ? 500 : 400));
-        g.drawText (values[c], width - kColumns[c], 0, 74, height, juce::Justification::centredRight);
+        g.setColour (c == 1 ? ground().text : ground().dim);
+        g.setFont (font (13.0f, c == 1 ? 500 : 400));
+        g.drawText (values[c], width - kColumns[c], 0, kColumn, height, juce::Justification::centredRight);
     }
 }
 
 //==============================================================================
 FileComponent::FileComponent (bool withAudio) : audioWanted (withAudio)
 {
-    setLookAndFeel (&look);
+    setLookAndFeel (&groundLook);
+    for (auto* c : std::initializer_list<juce::Component*> { &openButton, &audioButton, &light, &fileLabel, &estimate }) c->setLookAndFeel (&skyLook);
     setWantsKeyboardFocus (true);
+    light.onClick = [this] { setMorning (! isMorning()); };
+    addAndMakeVisible (light);
     addAndMakeVisible (wave);
     addAndMakeVisible (list);
     addChildComponent (trackList);
@@ -463,45 +503,25 @@ FileComponent::FileComponent (bool withAudio) : audioWanted (withAudio)
         if (wave.selectionLength() > 0.0) player.seek (wave.selectionFrom());
     };
 
-    const char* names[] { "Gain", "Clip", "Ceiling", "Selectivity" };
-    const char* hints[] { "Drive into the ceiling", "Short peaks only", "Maximum true peak", "Wide to targeted" };
     const char* tips[] { "Gain applied before the limiter, the same for every file.",
                          "Clips the top of short peaks before the limiter, by this depth at most and never below the ceiling. A peak that lasts (a held low note, a voice) is left to the limiter: clipping it would chop whatever sits on it. At 0 dB nothing is clipped.",
-                         "The true peak the master never passes. Drawn as two lines on the waveform: what stands over them is what the limiter will work on.",
+                         "The true peak the master never passes. Drawn as a line on the waveform and on its reflection: what stands over it is what the limiter will work on.",
                          "0%: a wideband limiter. 100%: the bands that make a peak take all the reduction they can, 6 dB at most each." };
     const double ranges[][4] { { -12.0, 18.0, 0.1, 0.0 }, { 0.0, 6.0, 0.1, 0.0 }, { -6.0, 0.0, 0.1, -1.0 }, { 0.0, 100.0, 1.0, 60.0 } };
-    const auto turn = [this] (Knob& k, const char* name, const char* hint, const char* tip, const double (&range_)[4], const char* unit, int decimals)
+    const auto turn = [this] (Fader& f, const char* tip, const double (&range_)[4], int decimals)
     {
-        k.slider.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
-        k.slider.setTextBoxStyle (juce::Slider::TextBoxRight, false, 110, 34);
-        k.slider.setRange (range_[0], range_[1], range_[2]);
-        k.slider.setDoubleClickReturnValue (true, range_[3]);
-        k.slider.textFromValueFunction = [u = juce::String (unit), decimals] (double v) { return juce::String (std::abs (v) < 0.05 ? 0.0 : v, decimals) + u; };
-        k.slider.valueFromTextFunction = [negative = range_[1] < 0.0] (const juce::String& t)
-        {
-            const double v = t.replaceCharacter (',', '.').retainCharacters ("0123456789.-").getDoubleValue();
-            return negative ? -std::abs (v) : v;
-        };
-        k.slider.setValue (range_[3], juce::dontSendNotification);
-        k.slider.updateText();
-        k.slider.setTitle (name);
-        k.slider.setTooltip (tip);
-        k.slider.setLookAndFeel (&look);
-        k.slider.onValueChange = [this] { settingsChanged(); };
-        k.name.setText (name, juce::dontSendNotification);
-        k.name.setFont (font (14.0f, 600));
-        k.name.setColour (juce::Label::textColourId, text);
-        k.hint.setText (hint, juce::dontSendNotification);
-        k.hint.setFont (font (12.0f));
-        k.hint.setColour (juce::Label::textColourId, dim);
-        for (auto* l : { &k.name, &k.hint }) { l->setBorderSize ({ 0, 0, 0, 0 }); l->setInterceptsMouseClicks (false, false); }
-        addAndMakeVisible (k.slider);
-        addAndMakeVisible (k.name);
-        addAndMakeVisible (k.hint);
+        f.slider.setRange (range_[0], range_[1], range_[2]);
+        f.slider.setDoubleClickReturnValue (true, range_[3]);
+        f.showFigure (decimals);
+        f.slider.setValue (range_[3], juce::dontSendNotification);
+        f.slider.updateText();
+        f.slider.setTooltip (tip);
+        f.slider.onValueChange = [this] { settingsChanged(); };
+        addAndMakeVisible (f);
     };
-    for (size_t i = 0; i < knobs.size(); ++i) turn (knobs[i], names[i], hints[i], tips[i], ranges[i], i == 3 ? "%" : " dB", i == 3 ? 0 : 1);
+    for (size_t i = 0; i < knobs.size(); ++i) turn (knobs[i], tips[i], ranges[i], i == 3 ? 0 : 1);
     const double wanted[4] { -30.0, -8.0, 0.5, -16.0 };
-    turn (target, "Loudness wanted", "Integrated, all files together", "The integrated loudness wanted, all the files taken together. The one gain that gives it is found by rendering and measuring; the levels between the tracks stay as they are.", wanted, " LUFS", 1);
+    turn (target, "The integrated loudness wanted, all the files taken together. The one gain that gives it is found by rendering and measuring; the levels between the tracks stay as they are.", wanted, 1);
     gainBy.onChange = [this] { settingsChanged(); };
     addAndMakeVisible (gainBy);
 
@@ -516,7 +536,6 @@ FileComponent::FileComponent (bool withAudio) : audioWanted (withAudio)
         s.setValue (value, juce::dontSendNotification);
         s.updateText();
         s.setTooltip (tip);
-        s.setLookAndFeel (&look);
         s.onValueChange = [this] { settingsChanged(); };
         addAndMakeVisible (s);
     };
@@ -526,14 +545,10 @@ FileComponent::FileComponent (bool withAudio) : audioWanted (withAudio)
           [] (double v) { return std::abs (v) < 0.5 ? juce::String ("Neutral") : juce::String (v > 0.0 ? "Side " : "Mid ") + juce::String (juce::roundToInt (std::abs (v))) + "%"; });
     fine (range, 6.0, 30.0, 20.0, 104, "The loudness range (EBU Tech 3342) the master must stay within. The whole file is read first, then a slow gain ride is applied before the limiter, and the result is measured.",
           [] (double v) { return "within " + juce::String (juce::roundToInt (v)) + " LU"; });
-    for (auto* l : { &releaseName })
-    {
-        l->setFont (font (12.5f, 500));
-        l->setColour (juce::Label::textColourId, text);
-        l->setBorderSize ({ 0, 0, 0, 0 });
-        l->setInterceptsMouseClicks (false, false);
-        addAndMakeVisible (l);
-    }
+    releaseName.setFont (font (13.5f, 500));
+    releaseName.setBorderSize ({ 0, 0, 0, 0 });
+    releaseName.setInterceptsMouseClicks (false, false);
+    addAndMakeVisible (releaseName);
     releaseName.setText ("Release", juce::dontSendNotification);
     release.setIndex (1);
     release.onChange = [this] { settingsChanged(); };
@@ -552,8 +567,8 @@ FileComponent::FileComponent (bool withAudio) : audioWanted (withAudio)
                                  "The loudness under which there is only the room, or the end of a reverberation. The gain is held there instead of rising. Set from the file when it is opened.",
                                  "How long a move of the gain takes. A quiet passage shorter than this is left as it is." };
         const double limits[][4] { { 0.5, 12.0, 0.5, 6.0 }, { -50.0, -10.0, 1.0, -28.0 }, { 0.0, 100.0, 5.0, 50.0 }, { -80.0, -30.0, 1.0, -55.0 }, { 2.0, 20.0, 1.0, 6.0 } };
-        const std::function<juce::String (double)> texts[] { [] (double v) { return "up to " + juce::String (v, 1) + " dB"; }, [] (double v) { return "under " + juce::String (juce::roundToInt (v)) + " LUFS"; },
-                                                             [] (double v) { return "strength " + juce::String (juce::roundToInt (v)) + "%"; }, [] (double v) { return "room " + juce::String (juce::roundToInt (v)) + " LUFS"; },
+        const std::function<juce::String (double)> texts[] { [] (double v) { return "up to " + juce::String (v, 1) + " dB"; }, [] (double v) { return "under " + number ((float) v, 0) + " LUFS"; },
+                                                             [] (double v) { return "strength " + juce::String (juce::roundToInt (v)) + "%"; }, [] (double v) { return "room " + number ((float) v, 0) + " LUFS"; },
                                                              [] (double v) { return "over " + juce::String (juce::roundToInt (v)) + " s"; } };
         for (size_t i = 0; i < lift.size(); ++i)
         {
@@ -562,8 +577,11 @@ FileComponent::FileComponent (bool withAudio) : audioWanted (withAudio)
             const bool negative = limits[i][1] < 0.0;
             lift[i].valueFromTextFunction = [negative] (const juce::String& t) { const double v = std::abs (t.replaceCharacter (',', '.').retainCharacters ("0123456789.").getDoubleValue()); return negative ? -v : v; };
             lift[i].setValue (limits[i][3], juce::dontSendNotification);
+            lift[i].getProperties().set ("leaf", true);
             lift[i].updateText();
         }
+        range.getProperties().set ("leaf", true);
+        for (auto* b : { &liftOn, &rangeOn }) b->getProperties().set ("leaf", true);
     }
     liftOn.setButtonText ("Raise quiet passages");
     liftOn.setTooltip ("A slow gain ahead of the limiter that raises the quiet passages and leaves the loud ones untouched. The curve is drawn above the waveform as you set it.");
@@ -591,34 +609,22 @@ FileComponent::FileComponent (bool withAudio) : audioWanted (withAudio)
     processButton.setTooltip ("Renders the master next to each file, with a report of what the limiter did.");
     for (auto* b : { &openButton, &audioButton, &processButton, &suggestButton, &playButton, &blindButton, &saysOriginal, &saysMaster, &endTest })
     {
-        b->setColour (juce::TextButton::buttonColourId, line);
-        b->setColour (juce::TextButton::textColourOffId, text);
         b->setWantsKeyboardFocus (false);
         addAndMakeVisible (b);
     }
-    processButton.setColour (juce::TextButton::buttonColourId, wide);
-    processButton.setColour (juce::TextButton::textColourOffId, bg);
+    for (auto* b : { &openButton, &audioButton }) b->getProperties().set ("quiet", true);
 
-    const auto plain = [this] (juce::Label& l, float size, int weight, juce::Colour c, juce::Justification j)
+    const auto plain = [this] (juce::Label& l, float size, int weight, juce::Justification j)
     {
         l.setFont (font (size, weight));
-        l.setColour (juce::Label::textColourId, c);
         l.setJustificationType (j);
         l.setBorderSize ({ 0, 0, 0, 0 });
         l.setMinimumHorizontalScale (1.0f);
         addAndMakeVisible (l);
     };
-    plain (fileLabel, 13.5f, 500, dim, juce::Justification::centredLeft);
-    plain (status, 12.5f, 500, dim, juce::Justification::centredLeft);
-    plain (estimate, 12.5f, 400, dim, juce::Justification::topLeft);
-    const char* rows[] { "", "True peak", "Integrated", "Loudness range" };
-    for (int r = 0; r < 4; ++r)
-        for (int c = 0; c < 3; ++c)
-            plain (figures[r][c], r == 0 || c == 0 ? 12.0f : 17.0f, r == 0 || c == 0 ? 400 : 500, r == 0 || c == 0 ? dim : text, c == 0 ? juce::Justification::centredLeft : juce::Justification::centredRight);
-    for (int r = 0; r < 4; ++r) figures[r][0].setText (rows[r], juce::dontSendNotification);
-    figures[0][1].setText ("Original", juce::dontSendNotification);
-    figures[0][2].setText ("Master", juce::dontSendNotification);
-
+    plain (fileLabel, 14.0f, 500, juce::Justification::centredLeft);
+    plain (status, 13.0f, 500, juce::Justification::centredLeft);
+    plain (estimate, 13.5f, 500, juce::Justification::topLeft);
     loop.setButtonText ("Loop");
     loop.setTooltip ("Goes round the place chosen in the list, or a stretch drawn on the waveform with shift held.");
     loop.onClick = [this] { updateLoop(); };
@@ -631,14 +637,14 @@ FileComponent::FileComponent (bool withAudio) : audioWanted (withAudio)
     heardBlind.onChange = [this] { listen (heardBlind.index()); };
     addAndMakeVisible (heard);
     addAndMakeVisible (heardBlind);
-    plain (score, 12.5f, 500, text, juce::Justification::centredLeft);
+    plain (score, 13.0f, 600, juce::Justification::centredLeft);
 
-    progress.setColour (juce::ProgressBar::backgroundColourId, field);
-    progress.setColour (juce::ProgressBar::foregroundColourId, music);
     progress.setPercentageDisplay (false);
     addChildComponent (progress);
 
     fileLabel.setText ("No file", juce::dontSendNotification);
+    applyLight();
+    sendLookAndFeelChange();   // the sliders made their figures before they had this look
     settingsChanged();
     showTransport();
     setSize (1320, 900);
@@ -652,11 +658,26 @@ FileComponent::~FileComponent()
     devices.closeAudioDevice();
     player.setSources ({}, false);
     stopJob();
-    for (auto& k : knobs) k.slider.setLookAndFeel (nullptr);
-    target.slider.setLookAndFeel (nullptr);
-    for (auto* s : { &softness, &spared, &range }) s->setLookAndFeel (nullptr);
-    for (auto& l : lift) l.setLookAndFeel (nullptr);
+    for (auto* c : getChildren()) c->setLookAndFeel (nullptr);
     setLookAndFeel (nullptr);
+}
+
+void FileComponent::applyLight()
+{
+    skyLook.refresh();
+    groundLook.refresh();
+    for (auto* l : { &fileLabel, &estimate }) l->setColour (juce::Label::textColourId, sky().dim);
+    status.setColour (juce::Label::textColourId, ground().dim);
+    processButton.setColour (juce::TextButton::buttonColourId, ground().cut);
+    processButton.setColour (juce::TextButton::textColourOffId, ground().bg);
+}
+
+void FileComponent::setMorning (bool m)
+{
+    ui::setMorning (m);
+    applyLight();
+    sendLookAndFeelChange();
+    repaint();
 }
 
 void FileComponent::stopJob()
@@ -727,6 +748,7 @@ void FileComponent::planRide()
     plannedWith = with;
     planned = a != nullptr && (s.lift > 0.0 || s.range > 0.0) ? offline::plan (*a, s) : offline::Ride();
     wave.setRide (planned);
+    repaint();   // the horizon moves with the lane of the ride
 }
 
 void FileComponent::takeSuggestion()
@@ -758,8 +780,8 @@ void FileComponent::settingsChanged()
     rangeFrom.setAlpha (rangeOn.getToggleState() ? 1.0f : 0.4f);
     for (auto& l : lift) l.setEnabled (liftOn.getToggleState());
     planRide();
-    for (auto* c : std::initializer_list<juce::Component*> { &knobs[0].slider, &knobs[0].name, &knobs[0].hint }) c->setVisible (! byLoudness());
-    for (auto* c : std::initializer_list<juce::Component*> { &target.slider, &target.name, &target.hint }) c->setVisible (byLoudness());
+    knobs[0].setVisible (! byLoudness());
+    target.setVisible (byLoudness());
     wave.setLevels (s.gain, s.ceiling);
     bool had = false;
     if (job == nullptr)
@@ -778,16 +800,7 @@ void FileComponent::showFigures()
 {
     const auto* a = hasFile() ? items[(size_t) current].analysis.get() : nullptr;
     const auto* r = lastResult();
-    const auto put = [] (juce::Label& l, double v, const char* unit, int decimals = 1)
-    {
-        l.setText (v <= -99.0 ? utf8 ("\xe2\x80\x93") : dbText (v, decimals) + " " + unit, juce::dontSendNotification);
-    };
-    put (figures[1][1], a != nullptr ? a->truePeak : -100.0, "dBTP", 2);
-    put (figures[2][1], a != nullptr ? a->integrated : -100.0, "LUFS");
-    put (figures[3][1], a != nullptr ? a->range : -100.0, "LU");
-    put (figures[1][2], r != nullptr ? r->peakOut : -100.0, "dBTP", 2);
-    put (figures[2][2], r != nullptr ? r->lufsOut : -100.0, "LUFS");
-    put (figures[3][2], r != nullptr ? r->rangeOut : -100.0, "LU");
+    repaint (figures);
 
     juce::String text;
     if (r != nullptr)
@@ -818,7 +831,7 @@ void FileComponent::showFigures()
         if (album > -99.0) text << ", mastered " << juce::String (album, 1) << " LUFS";
         text << ".";
     }
-    estimate.setText (text, juce::dontSendNotification);
+    estimate.setText (text.replace (" -", " " + utf8 ("\xe2\x88\x92")), juce::dontSendNotification);
     const bool ready = ! items.empty() && job == nullptr;
     processButton.setEnabled (ready);
     suggestButton.setEnabled (ready);
@@ -1173,11 +1186,53 @@ void FileComponent::poll()
 
 void FileComponent::paint (juce::Graphics& g)
 {
-    g.fillAll (bg);
-    auto head = getLocalBounds().reduced (22, 0).removeFromTop (56);
-    g.setColour (text);
-    g.setFont (font (18.0f, 600));
-    g.drawText ("Oreades File Limiter", head, juce::Justification::centredLeft);
+    const float shore = (float) wave.getY() + wave.horizon(), bed = (float) wave.getY() + wave.laneTop(), w = (float) getWidth();
+    const auto earth = groundColour();
+    g.fillAll (earth);
+    drawSky (g, { 0.0f, 0.0f, w, shore });
+    const auto deep = isMorning() ? juce::Colour (0xff7d9ba0) : juce::Colour (0xff4a4260);
+    g.setGradientFill (juce::ColourGradient (deep, 0.0f, shore, earth, 0.0f, bed, false));
+    g.fillRect (0.0f, shore, w, bed - shore);
+
+    // what is known of the file, and what became of it
+    const auto& ink = sky();
+    auto head = juce::Rectangle<int> (22, 0, 400, 56);
+    g.setColour (ink.text);
+    g.setFont (font (20.0f, 600));
+    g.drawText ("Oreades", head, juce::Justification::centredLeft);
+    head.removeFromLeft (juce::roundToInt (widthOf (font (20.0f, 600), "Oreades ")) + 1);
+    g.setColour (ink.dim);
+    g.setFont (font (20.0f, 400));
+    g.drawText ("File Limiter", head, juce::Justification::centredLeft);
+
+    const auto* a = hasFile() ? items[(size_t) current].analysis.get() : nullptr;
+    const auto* r = lastResult();
+    if (a != nullptr)
+    {
+        const auto at = figures.toFloat();
+        g.setColour (ink.text);
+        g.setFont (font (56.0f, 300));
+        g.drawText (dbText (r != nullptr ? r->lufsOut : a->integrated), at.withHeight (58.0f), juce::Justification::centredLeft);
+        const auto put = [&] (float x, double before, double after, const char* unit, const char* name, int decimals)
+        {
+            const double now = r != nullptr ? after : before;
+            if (unit != nullptr)
+            {
+                g.setColour (ink.text);
+                g.setFont (font (17.0f, 600));
+                g.drawText (now <= -99.0 ? dbText (now) : dbText (now, decimals) + " " + unit, juce::Rectangle<float> (at.getX() + x, at.getY() + 34.0f, 180.0f, 22.0f), juce::Justification::centredLeft);
+            }
+            g.setColour (ink.dim);
+            g.setFont (font (13.0f, 500));
+            g.drawText (juce::String (name) + (r != nullptr ? ", was " + dbText (before, decimals) : juce::String()), juce::Rectangle<float> (at.getX() + x + (unit == nullptr ? 3.0f : 0.0f), at.getY() + 60.0f, 190.0f, 18.0f), juce::Justification::centredLeft);
+        };
+        put (0.0f, a->integrated, r != nullptr ? r->lufsOut : 0.0, nullptr, "LUFS integrated", 1);
+        put (212.0f, a->truePeak, r != nullptr ? r->peakOut : 0.0, "dBTP", "True peak", 2);
+        put (376.0f, a->range, r != nullptr ? r->rangeOut : 0.0, "LU", "Loudness range", 1);
+    }
+
+    g.setColour (earth.withAlpha (0.86f));   // the ground of the lists
+    if (a != nullptr) g.fillRoundedRectangle (side.toFloat(), 12.0f);
     drawCard (g, cards[0], "1", "Levels");
     drawCard (g, cards[1], "2", "Loudness");
     drawCard (g, cards[2], "3", "Limiter");
@@ -1187,10 +1242,12 @@ void FileComponent::resized()
 {
     auto r = getLocalBounds().reduced (22, 0);
     auto head = r.removeFromTop (56);
-    openButton.setBounds (head.removeFromRight (96).withSizeKeepingCentre (96, 30));
+    light.setBounds (head.removeFromRight (30).withSizeKeepingCentre (30, 30).translated (4, 0));
     head.removeFromRight (8);
-    audioButton.setBounds (head.removeFromRight (84).withSizeKeepingCentre (84, 30));
-    head.removeFromLeft (210);
+    openButton.setBounds (head.removeFromRight (80).withSizeKeepingCentre (80, 32));
+    head.removeFromRight (4);
+    audioButton.setBounds (head.removeFromRight (84).withSizeKeepingCentre (84, 32));
+    head.removeFromLeft (212);
     fileLabel.setBounds (head.withTrimmedRight (16));
 
     // --- the last line: what is going on, and the way out
@@ -1215,13 +1272,6 @@ void FileComponent::resized()
     foot.removeFromLeft (gap);
     cards[2] = foot;
     const auto inside = [] (juce::Rectangle<int> c) { return c.reduced (kCardPad, 0).withTrimmedTop (kCardHead).withTrimmedBottom (10); };
-    const auto place = [] (Knob& k, juce::Rectangle<int> cell)
-    {
-        k.slider.setBounds (cell);
-        auto side = cell.withTrimmedLeft (cell.getHeight() + 14);
-        k.name.setBounds (side.removeFromTop (20));
-        k.hint.setBounds (side.removeFromBottom (18));
-    };
     {
         auto a = inside (cards[0]);
         const auto row = [&a] { auto t = a.removeFromTop (24); a.removeFromTop (6); return t; };
@@ -1246,69 +1296,67 @@ void FileComponent::resized()
     {
         auto a = inside (cards[1]);
         gainBy.setBounds (a.removeFromTop (26));
-        a.removeFromTop (12);
-        place (knobs[0], a.removeFromTop (72));
-        place (target, knobs[0].slider.getBounds());
-        suggestButton.setBounds (a.removeFromBottom (28));
+        a.removeFromTop (8);
+        suggestButton.setBounds (a.removeFromBottom (30));
+        knobs[0].setBounds (a.removeFromTop (84).reduced (2, 0));
+        target.setBounds (knobs[0].getBounds());
     }
     {
         auto a = inside (cards[2]);
         const int column = a.getWidth() / 3;
-        auto turned = a.removeFromTop (80);
-        Knob* order[] { &knobs[1], &knobs[2], &knobs[3] };   // clip, ceiling, selectivity
-        for (auto* k : order) place (*k, turned.removeFromLeft (column));
+        auto three = a.removeFromTop (84);
+        for (size_t k = 1; k < 4; ++k) knobs[k].setBounds (three.removeFromLeft (column).withTrimmedLeft (2).withTrimmedRight (k < 3 ? 26 : 6));
         a.removeFromTop (12);
         auto row = a.removeFromTop (24);
         softness.setBounds (row.removeFromLeft (column).withTrimmedRight (16));
-        releaseName.setBounds (row.removeFromLeft (110));
+        row.removeFromLeft (2);
+        releaseName.setBounds (row.removeFromLeft (100));
         release.setBounds (row);
         a.removeFromTop (6);
         row = a.removeFromTop (24).withTrimmedLeft (column);
-        midSide.setBounds (row.removeFromLeft (104));
+        midSide.setBounds (row.removeFromLeft (100));
         row.removeFromLeft (6);
         spared.setBounds (row);
     }
 
-    auto panel = r.removeFromRight (404);
-    r.removeFromRight (16);
+    // --- listening, on the shore
+    {
+        auto t = r.removeFromBottom (32);
+        r.removeFromBottom (6);
+        playButton.setBounds (t.removeFromLeft (84));
+        t.removeFromLeft (14);
+        loop.setBounds (t.removeFromLeft (76));
+        t.removeFromLeft (18);
+        auto blindRow = t;
+        heard.setBounds (t.removeFromLeft (250));
+        t.removeFromLeft (14);
+        equal.setBounds (t.removeFromLeft (142));
+        blindButton.setBounds (t.removeFromRight (104));
+        heardBlind.setBounds (blindRow.removeFromLeft (270));
+        blindRow.removeFromLeft (10);
+        saysOriginal.setBounds (blindRow.removeFromLeft (76));
+        blindRow.removeFromLeft (6);
+        saysMaster.setBounds (blindRow.removeFromLeft (76));
+        blindRow.removeFromLeft (16);
+        endTest.setBounds (blindRow.removeFromRight (70));
+        score.setBounds (blindRow);
+    }
+
+    // --- in the sky: the figures, then the mountains, and the lists beside them
+    figures = r.removeFromTop (84);
+    estimate.setBounds (figures.withTrimmedLeft (560).withTrimmedTop (8));
+    r.removeFromTop (6);
+    side = r.removeFromRight (404);
+    r.removeFromRight (18);
+    wave.setBounds (r);
+    auto inner = side.reduced (6, 4);
     trackList.setVisible (items.size() > 1);
     if (items.size() > 1)
     {
-        trackList.setBounds (r.removeFromTop (trackList.wantedHeight()));
-        r.removeFromTop (8);
+        trackList.setBounds (inner.removeFromTop (trackList.wantedHeight()));
+        inner.removeFromTop (8);
     }
-    {
-        auto t = r.removeFromBottom (28);
-        r.removeFromBottom (8);
-        playButton.setBounds (t.removeFromLeft (70));
-        t.removeFromLeft (4);
-        loop.setBounds (t.removeFromLeft (76));
-        t.removeFromLeft (10);
-        auto blindRow = t;
-        heard.setBounds (t.removeFromLeft (216));
-        t.removeFromLeft (4);
-        equal.setBounds (t.removeFromLeft (142));
-        blindButton.setBounds (t.removeFromRight (90));
-        heardBlind.setBounds (blindRow.removeFromLeft (232));
-        blindRow.removeFromLeft (6);
-        saysOriginal.setBounds (blindRow.removeFromLeft (64));
-        blindRow.removeFromLeft (4);
-        saysMaster.setBounds (blindRow.removeFromLeft (64));
-        blindRow.removeFromLeft (10);
-        endTest.setBounds (blindRow.removeFromRight (56));
-        score.setBounds (blindRow);
-    }
-    wave.setBounds (r);
-    for (int row = 0; row < 4; ++row)
-    {
-        auto line = panel.removeFromTop (row == 0 ? 20 : 28);
-        figures[row][0].setBounds (line.removeFromLeft (118));
-        figures[row][1].setBounds (line.removeFromLeft (line.getWidth() / 2).withTrimmedRight (8));
-        figures[row][2].setBounds (line.withTrimmedRight (4));
-    }
-    panel.removeFromTop (10);
-    estimate.setBounds (panel.removeFromTop (70));
-    panel.removeFromTop (6);
-    list.setBounds (panel);
+    list.setVisible (! items.empty());
+    list.setBounds (inner);
 }
 }

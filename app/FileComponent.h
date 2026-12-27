@@ -24,6 +24,8 @@ public:
     void showAll();
     void showEvent (const Event&);
     void clearSelection() { selected = false; repaint(); }
+    float horizon() const;                       // where the mountains stand on the water
+    float laneTop() const;                       // where the water ends, and the lane of the reductions begins
     void setPlace (double seconds);              // where the playback is; negative: nowhere
     double selectionFrom() const noexcept { return selectedFrom; }
     double selectionLength() const noexcept { return selected ? selectedLength : 0.0; }
@@ -39,6 +41,8 @@ public:
     void mouseDoubleClick (const juce::MouseEvent&) override { showAll(); }
 
 private:
+    static constexpr float kAxis = 22.0f, kLane = 66.0f;
+    float rideHeight() const;
     void setView (double newFrom, double newSpan);
     void gather();
     double timeAt (float x) const { return juce::jlimit (0.0, total(), from + span * x / (double) juce::jmax (1, getWidth())); }
@@ -101,7 +105,7 @@ public:
     int wantedHeight() const { return kHead + kRow * juce::jmin (6, (int) items.size()); }
     std::function<void (int)> onChoose;
 private:
-    static constexpr int kHead = 20, kRow = 22;
+    static constexpr int kHead = 26, kRow = 24;
     int getNumRows() override { return (int) items.size(); }
     void paintListBoxItem (int row, juce::Graphics&, int width, int height, bool rowIsSelected) override;
     void selectedRowsChanged (int row) override { if (row >= 0 && onChoose) onChoose (row); }
@@ -137,6 +141,7 @@ public:
     void chooseTrack (int);
     void togglePlay();
     void startBlindTest (bool);
+    void setMorning (bool);
     Player& audio() noexcept { return player; }
 
     void paint (juce::Graphics&) override;
@@ -157,11 +162,6 @@ private:
         std::vector<limiter::offline::Track> tracks;
         Settings settings;
         double album = -100.0;
-    };
-    struct Knob
-    {
-        juce::Slider slider;
-        juce::Label name, hint;
     };
 
     static juce::File masterOf (const juce::File& f) { return f.getSiblingFile (f.getFileNameWithoutExtension() + ".master.wav"); }
@@ -185,15 +185,17 @@ private:
     static juce::File audioSettings();
     std::vector<const Analysis*> analyses() const;
 
-    LimiterLook look;
+    LimiterLook skyLook { true }, groundLook { false };
+    LightButton light;
+    void applyLight();
     WaveView wave;
     EventList list;
     std::vector<Item> items;
     TrackList trackList { items };
     // Three groups, in the order of the signal: the levels, the loudness, the limiter.
     std::array<juce::Rectangle<int>, 3> cards;
-    std::array<Knob, 4> knobs;                    // gain, clip, ceiling, selectivity
-    Knob target;                                  // the loudness wanted, in the place of the gain
+    std::array<Fader, 4> knobs { { { "Gain", "dB", 34.0f }, { "Clip short peaks", "dB", 34.0f }, { "Ceiling", "dBTP", 34.0f }, { "Selectivity", "%", 34.0f } } };
+    Fader target { "Loudness wanted", "LUFS", 34.0f };                                  // the loudness wanted, in the place of the gain
     Choices gainBy { { "By gain", "By loudness" },
                      { "The gain is set by hand.",
                        "The integrated loudness is set, all the files taken together. The one gain that gives it is found by rendering and measuring; the levels between the tracks stay as they are." } };
@@ -212,7 +214,7 @@ private:
                           "The loudness range is reduced by lowering the loud passages. The quiet ones keep their level." } };
     juce::TextButton openButton { "Open..." }, audioButton { "Audio..." }, processButton { "Process" }, suggestButton { "Suggest" };
     juce::Label fileLabel, status, estimate;
-    juce::Label figures[4][3];   // head, true peak, integrated, range  x  name, original, master
+    juce::Rectangle<int> figures, side;           // drawn in the sky; the ground of the lists
     double progressShown = 0.0;
     juce::ProgressBar progress { progressShown };
 
