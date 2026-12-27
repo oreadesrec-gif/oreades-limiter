@@ -1,5 +1,6 @@
 #include "Offline.h"
 #include "../Engine.h"
+#include "../Fft.h"
 #include <bit>
 #include <chrono>
 #include <cstdio>
@@ -451,6 +452,77 @@ bool copies (const Analysis& a, const Settings& set, bool ridden)
     return ! ridden && std::abs (set.gain) < 1.0e-9 && (set.bits == 32 || (! a.isFloat && a.bits <= set.bits));
 }
 
+/** Whether this second is made of notes: most of its power, from 120 Hz to 4 kHz,
+    in lines that stand 9 dB or more over what surrounds them. On recordings: a
+    third for a room, nine tenths and more for a held note, however soft. */
+static bool tonal (WavIn& in, double from)
+{
+    int size = 1024;
+    while (size < in.rate / 6.0) size *= 2;
+    const int length = (int) in.rate;
+    std::vector<float> x, l (kBlock), r (kBlock);
+    in.seek ((uint64_t) (from * in.rate));
+    for (int got; (int) x.size() < length && (got = in.next (l.data(), r.data())) > 0;)
+        for (int i = 0; i < got; ++i) x.push_back (0.5f * (l[(size_t) i] + r[(size_t) i]));
+    if ((int) x.size() < size) return true;
+    Fft fft (size);
+    std::vector<float> re ((size_t) size), im ((size_t) size);
+    std::vector<double> power ((size_t) size / 2, 0.0);
+    for (int at = 0; at + size <= (int) std::min (x.size(), (size_t) length); at += size / 2)
+    {
+        for (int i = 0; i < size; ++i) { re[(size_t) i] = x[(size_t) (at + i)] * (float) (0.5 - 0.5 * std::cos (2.0 * kPi * i / size)); im[(size_t) i] = 0.0f; }
+        fft.forward (re.data(), im.data());
+        for (size_t k = 0; k < power.size(); ++k) power[k] += (double) re[k] * re[k] + (double) im[k] * im[k];
+    }
+    double all = 0.0, lines = 0.0;
+    std::vector<double> near;
+    for (int k = (int) (120.0 * size / in.rate); k < std::min (size / 2, (int) (4000.0 * size / in.rate)); ++k)
+    {
+        const int a = std::max (1, (int) (k / 1.13)), b = std::min (size / 2, (int) (k * 1.13) + 1);
+        near.assign (power.begin() + a, power.begin() + b);
+        std::nth_element (near.begin(), near.begin() + (long) near.size() / 2, near.end());
+        all += power[(size_t) k];
+        if (power[(size_t) k] > 8.0 * near[near.size() / 2]) lines += power[(size_t) k];
+    }
+    return lines > 0.65 * all;
+}
+
+static Room findRoom (const Analysis& a, WavIn& in)
+{
+    constexpr int window = 10;       // a second
+    const int n = (int) a.blocks.size();
+    std::vector<double> dB ((size_t) n);
+    for (int k = 0; k < n; ++k) dB[(size_t) k] = LoudnessRange::toLufs (a.blocks[(size_t) k]);
+    const auto mean = [&] (int from, int to) { double p = 0.0; for (int k = from; k < to; ++k) p += a.blocks[(size_t) k]; return LoudnessRange::toLufs (p / (to - from)); };
+    std::vector<std::pair<double, int>> steady;   // within 4 dB all along, neither rising nor falling, and far under the music
+    for (int at = 0; at + window <= n; ++at)
+    {
+        double low = 0.0, high = -200.0, first = 0.0, second = 0.0;
+        for (int i = 0; i < window; ++i)
+        {
+            const double v = dB[(size_t) (at + i)];
+            low = std::min (low, v); high = std::max (high, v);
+            (i < window / 2 ? first : second) += v / (window / 2);
+        }
+        if (const double v = mean (at, at + window); high - low < 4.0 && std::abs (first - second) < 1.0 && v > -78.0 && v < a.integrated - 30.0) steady.push_back ({ v, at });
+    }
+    std::sort (steady.begin(), steady.end());
+    std::vector<int> notes;          // places already heard, that were notes
+    for (const auto& [loudness, at] : steady)
+    {
+        if (std::any_of (notes.begin(), notes.end(), [at = at] (int k) { return std::abs (k - at) < window; })) continue;
+        if (notes.size() >= 40) break;
+        if (tonal (in, at * 0.1)) { notes.push_back (at); continue; }
+        Room room;
+        int from = at, to = at + window;   // as far as it goes on
+        while (from > 0 && std::abs (dB[(size_t) from - 1] - loudness) < 3.0) --from;
+        while (to < n && std::abs (dB[(size_t) to] - loudness) < 3.0) ++to;
+        room.from = from * 0.1; room.length = (to - from) * 0.1; room.loudness = mean (from, to);
+        return room;
+    }
+    return {};
+}
+
 std::string analyse (const fs::path& input, Analysis& a, Progress* progress)
 {
     WavIn in;
@@ -497,11 +569,26 @@ std::string analyse (const fs::path& input, Analysis& a, Progress* progress)
     a.truePeak = dB (peak.peak);
     a.integrated = loudness.integrated;
     a.range = loudness.range;
+    a.room = findRoom (a, in);
     if (progress != nullptr) progress->done = 1.0f;
     return {};
 }
 
 Ride plan (const Analysis& a, const Settings& set) { return compose (a.blocks, a.hop, set, set.range - 0.1); }
+
+std::vector<float> loudnessAround (const Analysis& a, double seconds)
+{
+    const int n = (int) a.blocks.size(), half = std::max (0, (int) std::lround (seconds * 5.0));
+    std::vector<float> out ((size_t) n);
+    std::vector<double> total ((size_t) n + 1, 0.0);
+    for (int k = 0; k < n; ++k) total[(size_t) k + 1] = total[(size_t) k] + a.blocks[(size_t) k];
+    for (int k = 0; k < n; ++k)
+    {
+        const int from = std::max (0, k - half), to = std::min (n, k + half + 1);
+        out[(size_t) k] = (float) LoudnessRange::toLufs (std::max (0.0, total[(size_t) to] - total[(size_t) from]) / (to - from));
+    }
+    return out;
+}
 
 Quiet quietOf (const std::vector<const Analysis*>& files)
 {
@@ -510,7 +597,10 @@ Quiet quietOf (const std::vector<const Analysis*>& files)
     const double loudness = integratedOf (blocks);
     if (loudness <= -70.0) return {};
     const double below = std::clamp (std::round (loudness - 3.0), -50.0, -12.0);
-    return { below, std::max (-75.0, below - 27.0) };
+    double floor = -100.0;
+    for (const auto* f : files)
+        if (f->room.found()) floor = std::max (floor, std::ceil (f->room.loudness + 3.0));
+    return { below, std::clamp (floor > -100.0 ? floor : below - 27.0, -80.0, below - 6.0) };
 }
 
 Estimate estimate (const Analysis& a, double gainDb, double ceilingDb, const Ride* ride)

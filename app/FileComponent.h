@@ -2,6 +2,7 @@
 #include "../src/Look.h"
 #include "Player.h"
 #include <juce_audio_utils/juce_audio_utils.h>
+#include <optional>
 #include <thread>
 
 /** The limiter on a whole file, with the file in front of you: what it holds,
@@ -13,19 +14,33 @@ using limiter::offline::Event;
 using limiter::offline::Result;
 using limiter::offline::Settings;
 
-/** The file and the master over time, and under them what each stage took. */
-class WaveView : public juce::Component
+/** The file over time, in three lanes: its loudness, with the levels that say what
+    is quiet and what is only the room; its waveform and the master's, with the
+    ceiling; and what each stage took. The levels are set here, by dragging them. */
+class WaveView : public juce::Component, public juce::TooltipClient
 {
 public:
+    enum Handle { nothing, quiet, room, top };    // the levels that can be moved
     void setFile (const Analysis*);
     void setResult (const Result*);              // null: none, or no longer that of the settings
     void setLevels (double gainDb, double ceilingDb);
-    void setRide (const limiter::offline::Ride&);   // the slow gain ahead of the limiter, drawn above the waveform
+    void setRide (const limiter::offline::Ride&);   // the slow gain ahead of the limiter, drawn on the loudness
+    void setQuiet (bool shown, double below, double floor);   // LUFS
     void showAll();
     void showEvent (const Event&);
-    void clearSelection() { selected = false; repaint(); }
+    void clearSelection() { selected = false; redraw(); }
     float horizon() const;                       // where the mountains stand on the water
     float laneTop() const;                       // where the water ends, and the lane of the reductions begins
+    float loudnessHeight() const;                // the lane at the top
+    static constexpr float kAxis = 22.0f, kLane = 104.0f;
+    juce::Rectangle<float> pill (Handle) const;  // what is held to move a level
+    juce::Rectangle<float> roomMark() const;     // where the room is heard alone; empty: nowhere, or out of sight
+    void enter (Handle, const juce::String&);    // a level that is typed
+    juce::String getTooltip() override;
+    std::function<void (Handle, double)> onMove; // a level is moved: LUFS or dBTP
+    std::function<void()> onRoom;                // the mark of the room is clicked
+    std::function<void (const Event&)> onEvent;  // a reduction is clicked
+    void select (double start, double length) { selected = true; selectedFrom = start; selectedLength = length; redraw(); }
     void setPlace (double seconds);              // where the playback is; negative: nowhere
     double selectionFrom() const noexcept { return selectedFrom; }
     double selectionLength() const noexcept { return selected ? selectedLength : 0.0; }
@@ -33,16 +48,32 @@ public:
     std::function<void()> onSelect;              // a stretch drawn with shift held
 
     void paint (juce::Graphics&) override;
-    void resized() override { stale = true; }
+    void resized() override { stale = true; still = {}; }
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override;
-    void mouseDoubleClick (const juce::MouseEvent&) override { showAll(); }
+    void mouseDoubleClick (const juce::MouseEvent&) override;
+    void mouseMove (const juce::MouseEvent&) override;
+    void mouseExit (const juce::MouseEvent&) override { hover = {}; over = nothing; repaint(); }
+    void lookAndFeelChanged() override;
 
 private:
-    static constexpr float kAxis = 22.0f, kLane = 66.0f;
-    float rideHeight() const;
+    void paintStill (juce::Graphics&);            // all that does not follow the mouse or the playback
+    void redraw() { still = {}; repaint(); }
+    bool onRoomMark() const { return hover && roomMark().expanded (4.0f).contains (*hover); }
+    void paintLoudness (juce::Graphics&);
+    void fitLoudness();
+    float yLoud (double lufs) const;
+    float yWave (double value) const;
+    float amplitude() const { return 1.06f * juce::jmax (1.0f, juce::jmax (filePeak, riddenPeak) * (float) gain); }   // at the top edge of the waveform
+    float yOf (Handle) const;
+    double valueAt (Handle, float y) const;
+    double valueOf (Handle h) const { return h == quiet ? below : h == room ? floor : juce::Decibels::gainToDecibels (ceiling); }
+    Handle handleAt (juce::Point<float>, bool pillsOnly = false) const;
+    const Event* eventAt (juce::Point<float>) const;
+    void moveTo (Handle, double);
+    float xOf (double seconds) const { return (float) ((seconds - from) / span * getWidth()); }
     void setView (double newFrom, double newSpan);
     void gather();
     double timeAt (float x) const { return juce::jlimit (0.0, total(), from + span * x / (double) juce::jmax (1, getWidth())); }
@@ -55,7 +86,20 @@ private:
     float filePeak = 1.0f, riddenPeak = 0.0f;
     bool stale = true, selected = false;
     double selectedFrom = 0.0, selectedLength = 0.0, playedAt = -1.0;
+    juce::Image still;
+    float stillScale = 0.0f;
     bool drawing = false;
+    bool quietShown = false;
+    double below = -28.0, floor = -55.0, loudTop = 0.0, loudFoot = -80.0;   // LUFS, the last two at the edges of the lane
+    std::vector<float> around, brief;             // loudness every tenth of a second: over three seconds, and over half of one
+    Handle over = nothing, held = nothing;
+    double heldFrom = 0.0;
+    float grab = 0.0f;
+    std::optional<juce::Point<float>> hover;
+    juce::Label entry;
+    Handle entering = nothing;
+    std::vector<float> aroundAt, briefLow, briefHigh;   // per pixel, LUFS
+    std::vector<char> heldAt;                     // under the room's level
     std::vector<float> fileLow, fileHigh, masterLow, masterHigh, clipTop, bandTop, wideTop, rideDb;   // one per pixel across
 };
 
@@ -142,10 +186,12 @@ public:
     bool busy() const noexcept { return job != nullptr; }
     void poll();                                  // what the timer does: takes the work that is finished
     Settings settings() const;
-    void setGain (double dB) { knobs[0].slider.setValue (dB, juce::sendNotificationSync); }
+    void setGain (double dB) { gainKnob.slider.setValue (dB, juce::sendNotificationSync); }
     void setLoudness (double lufs);
     /** Raises the passages under `below` LUFS by `dB` at most; 0: they are left as they are. */
     void setLift (double dB, double below = 0.0, double strength = 50.0);
+    WaveView& view() noexcept { return wave; }
+    void showList (bool);
     void showWhole() { wave.clearSelection(); wave.showAll(); }
     void takeSuggestion();
     int size() const noexcept { return (int) items.size(); }
@@ -205,6 +251,8 @@ private:
     void planRide();
     void showTransport();
     void updateLoop();
+    void goTo (const Event&);
+    void moveLevel (WaveView::Handle, double);
     void answer (bool saysMaster);
     void listen (int which);
     void choose();
@@ -220,16 +268,18 @@ private:
     EventList list;
     std::vector<Item> items;
     TrackList trackList { items };
-    // Three groups, in the order of the signal: the levels, the loudness, the limiter.
+    // Beside each lane of the picture, what acts on it: the levels, the gain and the
+    // clipping, the limiter. The levels themselves are moved on the picture.
     std::array<juce::Rectangle<int>, 3> cards;
-    std::array<Fader, 4> knobs { { { "Gain", "dB", 34.0f }, { "Clip short peaks", "dB", 34.0f }, { "Ceiling", "dBTP", 34.0f }, { "Selectivity", "%", 34.0f } } };
+    Fader gainKnob { "Gain", "dB", 34.0f };
+    juce::Slider clip, ceiling, selectivity;      // the ceiling, lift[1] and lift[3] are never seen: they hold the levels of the picture
     Fader target { "Loudness wanted", "LUFS", 34.0f };                                  // the loudness wanted, in the place of the gain
     Choices gainBy { { "By gain", "By loudness" },
                      { "The gain is set by hand.",
                        "The integrated loudness is set, all the files taken together. The one gain that gives it is found by rendering and measuring; the levels between the tracks stay as they are." } };
     bool byLoudness() const noexcept { return gainBy.index() == 1; }
     juce::Slider softness, spared, range;
-    juce::Label releaseName;
+    juce::Label releaseName, selectivityName;
     juce::ToggleButton midSide, rangeOn, liftOn;
     std::array<juce::Slider, 5> lift;             // most, under, strength, room, time
     Choices release { { "Steady", "Short", "Fitted" },
@@ -248,9 +298,9 @@ private:
 
     Player player;
     BlindTest blind;
-    bool testing = false, audioWanted = true, audioStarted = false;
+    bool listShown = false, testing = false, audioWanted = true, audioStarted = false;
     juce::AudioDeviceManager devices;
-    juce::TextButton playButton { "Play" }, blindButton { "Blind test" }, saysOriginal { "X is A" }, saysMaster { "X is B" }, endTest { "End" };
+    juce::TextButton playButton { "Play" }, blindButton { "Blind test" }, listButton { "Show events" }, saysOriginal { "X is A" }, saysMaster { "X is B" }, endTest { "End" };
     juce::ToggleButton loop, equal;
     Choices heard { { "Original", "Master", "Delta" },
                     { "The file as it is. Key: 1", "The rendered master. Key: 2", "Only what the limiter removed. Key: 3" } };

@@ -211,6 +211,32 @@ int selfTest()
         for (const auto& p : { second, secondMaster }) { std::error_code ignored; fs::remove (p, ignored); }
     }
     {
+        // The room: music, a pause with the room alone, a held note softer than the room, a fade to nothing.
+        const double lengths[] { 6.0, 3.0, 6.0, 4.0, 4.0, 5.0 };
+        std::mt19937 rng (9);
+        std::normal_distribution<float> noise (0.0f, 1.0f);
+        std::vector<float> l;
+        float a = 0.0f;
+        for (int part = 0; part < 6; ++part)
+        {
+            const int count = (int) (lengths[part] * rate);
+            for (int i = 0; i < count; ++i)
+            {
+                a += 0.05f * (noise (rng) - a);
+                const double t = (double) l.size() / rate, music = 0.1 * std::sin (2 * kPi * 440 * t) * (0.6 + 0.4 * std::sin (2 * kPi * 3 * t));
+                l.push_back (part == 1 ? 0.003f * a : part == 3 ? 0.0002f * (float) std::sin (2 * kPi * 440 * t)
+                           : part == 5 ? 0.003f * a * (float) std::pow (10.0, -3.0 * i / count * 1.5) : (float) music + 0.003f * a);
+            }
+        }
+        { WavOut out; out.open (source, rate, 2, 32); for (int i = 0; i < (int) l.size(); i += kBlock) out.write (l.data() + i, l.data() + i, std::min (kBlock, (int) l.size() - i)); out.close(); }
+        Analysis file;
+        analyse (source, file);
+        const auto quiet = quietOf ({ &file });
+        std::printf ("      room: %.1f LUFS from %.1f s for %.1f s; held under %.0f\n", file.room.loudness, file.room.from, file.room.length, quiet.floor);
+        check (file.room.found() && std::abs (file.room.from - 6.0) < 0.35 && std::abs (file.room.length - 3.0) < 0.6 && quiet.floor > file.room.loudness + 2.9 && quiet.floor < file.room.loudness + 4.1,
+               "the room is found in the pause: not in a softer note, nor in the fade");
+    }
+    {
         // Delivery: 16 and 24 bits. A tone far under the last bit of 16 must survive, and its error must be plain hiss.
         const int count = (int) rate * 4;
         std::vector<float> l ((size_t) count);

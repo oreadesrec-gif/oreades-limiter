@@ -15,9 +15,9 @@ int main (int argc, char** argv)
     dir.createDirectory();   // its own: two of these can run together
     const auto source = dir.getChildFile ("oreades-app-test.wav");
     {
-        // 40 s: quiet music, a louder middle, and attacks here and there
+        // 40 s: quiet music, a louder middle, and attacks here and there. Then 4 s of the room alone.
         const double rate = 48000.0;
-        const int n = (int) rate * 40;
+        const int n = (int) rate * 44;
         WavOut out;
         #ifdef _WIN32
         out.open (fs::path (source.getFullPathName().toWideCharPointer()), rate, 2, 24);
@@ -32,10 +32,10 @@ int main (int argc, char** argv)
         for (int i = 0; i < n; ++i)
         {
             const double t = i / rate;
-            const float level = 0.04f + 0.10f * (float) std::exp (-std::pow ((t - 22.0) / 6.0, 2.0));
+            const float level = t < 40.0 ? 0.04f + 0.10f * (float) std::exp (-std::pow ((t - 22.0) / 6.0, 2.0)) : 0.0f, still = 0.004f;
             a += 0.08f * (noise (rng) - a); b += 0.08f * (noise (rng) - b);
             const float notes = (float) (std::sin (2 * 3.14159265 * 110 * t) + 0.5 * std::sin (2 * 3.14159265 * 660 * t));
-            l[(size_t) i] = level * (0.8f * notes + 2.5f * a); r[(size_t) i] = level * (0.8f * notes + 2.5f * b);
+            l[(size_t) i] = level * (0.8f * notes + 2.5f * a) + still * a; r[(size_t) i] = level * (0.8f * notes + 2.5f * b) + still * b;
         }
         for (int hit = 0; hit < 22; ++hit)
         {
@@ -86,6 +86,7 @@ int main (int argc, char** argv)
     picture (".png");
     if (result != nullptr && result->events.size() > 3)
     {
+        window.showList (true);
         window.chooseEvent (3);   // a click in the list: the waveform goes there
         picture ("-event.png");
     }
@@ -178,6 +179,50 @@ int main (int argc, char** argv)
         window.startBlindTest (true);
         picture ("-blind.png");
         window.startBlindTest (false);
+        window.showList (false);
+    }
+
+    // --- on the picture: the mouse moves the levels
+    {
+        auto& view = window.view();
+        using View = app::WaveView;
+        const auto mouse = [&] (juce::Point<float> from, juce::Point<float> to, bool dragged)
+        {
+            const auto now = juce::Time::getCurrentTime();
+            return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), to, juce::ModifierKeys::leftButtonModifier, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, &view, &view, now, from, now, 1, dragged);
+        };
+        const auto drag = [&] (View::Handle h, float dy)
+        {
+            const auto a = view.pill (h).getCentre(), b = a.translated (0.0f, dy);
+            view.mouseMove (mouse (a, a, false)); view.mouseDown (mouse (a, a, false));
+            view.mouseDrag (mouse (a, a.translated (0.0f, dy * 0.5f), true)); view.mouseDrag (mouse (a, b, true)); view.mouseUp (mouse (a, b, true));
+        };
+        window.showWhole();
+        const auto& room = window.item (0).analysis->room;
+        std::printf ("      room heard at %.1f s for %.1f s, %.1f LUFS\n", room.from, room.length, room.loudness);
+        check (room.found() && std::abs (room.from - 40.0) < 0.4 && ! view.roomMark().isEmpty(), "the room at the end of the file is found, and marked");
+        check (view.pill (View::quiet).isEmpty() && ! view.pill (View::top).isEmpty(), "the levels of the quiet passages are only there when they are raised");
+        window.setLift (6.0);
+        const auto before = window.settings();
+        check (before.liftFloor > room.loudness && before.liftFloor < room.loudness + 4.5, "the level of the room starts just over it");
+        picture ("-levels.png");
+        drag (View::top, 12.0f);
+        drag (View::quiet, 10.0f);
+        drag (View::room, -10.0f);
+        const auto after = window.settings();
+        std::printf ("      ceiling %.1f to %.1f, quiet %.0f to %.0f, room %.0f to %.0f\n", before.ceiling, after.ceiling, before.liftBelow, after.liftBelow, before.liftFloor, after.liftFloor);
+        check (after.ceiling < before.ceiling && after.liftBelow < before.liftBelow && after.liftFloor > before.liftFloor, "dragged on the picture, each level follows the mouse");
+        drag (View::room, -400.0f);
+        check (window.settings().liftFloor <= window.settings().liftBelow - 3.0, "the room stays under what is quiet");
+        view.enter (View::top, "-1,5"); view.enter (View::room, "58"); view.enter (View::quiet, "-19 LUFS");
+        const auto typed = window.settings();
+        check (typed.ceiling == -1.5 && typed.liftFloor == -58.0 && typed.liftBelow == -19.0, "and each can be typed");
+        const auto mark = view.roomMark().getCentre();
+        view.mouseMove (mouse (mark, mark, false)); view.mouseDown (mouse (mark, mark, false)); view.mouseUp (mouse (mark, mark, false));
+        check (std::abs (view.selectionFrom() - room.from) < 1.0e-6 && view.selectionLength() == room.length, "a click on the mark of the room selects it, to listen to it");
+        window.audio().stop();
+        window.setLift (0.0);
+        view.enter (View::top, "1.0");
     }
 
     // --- raising the quiet passages: seen before rendering, and found in the master

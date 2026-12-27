@@ -128,12 +128,20 @@ Répartir la réduction selon le masquage (la donner aux bandes que leurs voisin
 `Oreades File Limiter` est le même limiteur, appliqué à un fichier WAV entier, avec le fichier sous les yeux. Elle se lance sans installation.
 
 1. **Open...** ou glisser un ou plusieurs fichiers dans la fenêtre. Chaque fichier est lu une fois : forme d'onde, crête vraie, sonie intégrée, plage de sonie. Une proposition de gain et de plafond s'affiche ; **Suggest** la prend.
-2. Les deux lignes orange sont le plafond. Ce qui les dépasse, en orange, est ce que le limiteur aura à traiter ; cela bouge avec **Gain** et **Ceiling**, sans rien calculer. Sous les chiffres, une phrase dit combien de crêtes dépassent, pendant combien de temps, et de combien.
+2. La ligne **Ceiling** est le plafond, et se tire à la souris. Ce qui la dépasse, en orange, est ce que le limiteur aura à traiter ; cela bouge avec **Gain** et **Ceiling**, sans rien calculer. Sous les chiffres, une phrase dit combien de crêtes dépassent, pendant combien de temps, et de combien.
 3. **Process** écrit le master (`nom.master.wav`), avec un rapport en texte (`nom.master.txt`) qui contient les réglages, les chiffres et la liste complète des interventions. Le bouton à sa gauche dit ce qui sera écrit, et où (voir **Livrer**).
-4. Le master se dessine par-dessus le fichier, et en dessous ce que chaque étage a retiré. La liste à droite donne chaque intervention : instant, durée, dépassement, et ce qu'ont pris l'écrêteur, les bandes (avec leur fréquence) et l'étage large bande. Un clic sur une ligne y amène la forme d'onde ; un clic sur un titre de colonne trie.
+4. Le master se dessine par-dessus le fichier, et en dessous ce que chaque étage a retiré. Un clic sur une réduction y amène la forme d'onde et la joue en boucle. **Show events** ouvre la liste, qui donne chaque intervention : instant, durée, dépassement, et ce qu'ont pris l'écrêteur, les bandes (avec leur fréquence) et l'étage large bande. Un clic sur une ligne y amène la forme d'onde ; un clic sur un titre de colonne trie.
 5. **Limit loudness range** applique la plage de sonie cible décrite plus bas.
 
-Les réglages sont en trois groupes, dans l'ordre du signal : **Levels** (passages faibles, plage de sonie), **Loudness** (gain, ou sonie voulue), **Limiter**.
+Tout se règle sur l'image, en trois étages, chacun avec ses réglages à sa gauche :
+
+- **la sonie** : la courbe sur 3 secondes, et derrière elle la sonie de l'instant, pour voir les silences courts. Deux niveaux s'y tirent à la souris, **Quiet under** et **Room** ; en vert, ce que gagnent les passages faibles ;
+- **la forme d'onde** et le plafond, avec le gain (ou la sonie voulue) et l'écrêteur ;
+- **ce que chaque étage retire**, avec les réglages du limiteur.
+
+Un niveau se tire (Maj pour aller plus finement), ou se tape après un double-clic. La souris sur l'image donne l'instant et sa sonie.
+
+La marque jaune **Room heard here** montre l'endroit le plus calme où l'on n'entend que la salle : un son stable pendant une seconde au moins, fait de bruit et non de notes, et au moins 30 LU sous la musique. Un clic le joue en boucle. S'il n'y en a pas (fichier coupé au ras de la musique, ou fondu), rien n'est marqué.
 
 Dans la forme d'onde : molette pour zoomer, glisser pour se déplacer, double-clic pour tout revoir. Dès qu'un réglage bouge, les résultats de l'ancien réglage sont retirés de l'écran. Une intervention est un passage où un étage retire au moins 0,1 dB ; en dessous, c'est la fin d'un retour.
 
@@ -143,14 +151,14 @@ Dans la forme d'onde : molette pour zoomer, glisser pour se déplacer, double-cl
 
 ### Remonter les passages faibles
 
-**Raise quiet passages** ajoute un gain lent avant le limiteur, comme une main sur un fader. Il remonte les passages faibles et ne touche pas aux forts. La courbe se dessine au-dessus de la forme d'onde pendant le réglage, avant tout rendu.
+**Raise quiet passages** ajoute un gain lent avant le limiteur, comme une main sur un fader. Il remonte les passages faibles et ne touche pas aux forts. La courbe se dessine sur la sonie pendant le réglage, avant tout rendu.
 
 | | |
 |---|---|
 | **up to** | Remontée maximale, de 0,5 à 12 dB |
-| **under** | Sonie sous laquelle un passage est faible. Réglée d'après le fichier à l'ouverture : 3 LU sous la sonie intégrée |
+| **Quiet under** | Sur l'image. Sonie sous laquelle un passage est faible. Réglée d'après le fichier à l'ouverture : 3 LU sous la sonie intégrée |
 | **strength** | Part de la distance jusqu'à cette sonie qui est comblée. 100 % : les passages faibles y sont amenés, dans la limite de la remontée maximale. Plus bas : ils gardent davantage leurs différences |
-| **room** | Sonie sous laquelle il n'y a plus que la salle, ou la fin d'une réverbération. Le gain y est tenu, il ne monte plus |
+| **Room** | Sur l'image. Sonie sous laquelle il n'y a plus que la salle, ou la fin d'une réverbération : le gain y est tenu, il ne monte plus, et ces passages sont assombris. Réglée à l'ouverture 3 LU au-dessus de la salle quand on l'entend seule, sinon 27 LU sous **Quiet under** |
 | **over** | Durée d'un mouvement. Un passage faible plus court est laissé tel quel |
 
 Le fichier entier étant connu, le gain est déjà redescendu quand un passage fort commence. La sonie est lue sur 3 secondes : un accent isolé dans un passage doux monte avec lui, un vrai accord fort ne bouge pas.
@@ -211,7 +219,7 @@ Avec `--range`, le delta est ce que le limiteur retire après la courbe de gain 
 
     oreades-render file.wav --lift 6
 
-`--lift-below`, `--lift-strength`, `--lift-floor` et `--lift-time` correspondent à **under**, **strength**, **room** et **over** dans l'application.
+`--lift-below`, `--lift-strength`, `--lift-floor` et `--lift-time` correspondent à **Quiet under**, **strength**, **Room** et **over** dans l'application.
 
 ### Album et proposition
 

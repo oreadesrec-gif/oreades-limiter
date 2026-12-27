@@ -19,6 +19,11 @@ struct Settings
     bool operator== (const Settings&) const = default;
 };
 
+/** The quietest place where the sound is steady for a second or more, and is a
+    noise and not a note: the room, if it is ever heard alone. The end of a
+    reverberation, a fade and what is left after it are none of these. */
+struct Room { double from = 0.0, length = 0.0, loudness = -100.0; bool found() const noexcept { return length > 0.0; } };   // seconds, LUFS
+
 /** What a file holds, read once: enough to draw it, to know its loudness and to
     work out a gain ride, without reading it again. */
 struct Analysis
@@ -34,6 +39,8 @@ struct Analysis
     int hop = 4800;                  // frames in a tenth of a second
     std::vector<double> blocks;      // K-weighted power of each
     double truePeak = -100.0, integrated = -100.0, range = -100.0;   // dBTP, LUFS, LU
+
+    Room room;
 
     double seconds() const noexcept { return rate > 0.0 ? (double) frames / rate : 0.0; }
 };
@@ -116,7 +123,12 @@ Estimate estimate (const Analysis&, double gainDb, double ceilingDb, const Ride*
 /** The ride these settings ask for: known at once, without rendering. */
 Ride plan (const Analysis&, const Settings&);
 
-/** Where the quiet passages of these files start, and where there is only the room. */
+/** The loudness of the file over time, LUFS, one value per tenth of a second,
+    each over the seconds around it. Three seconds is what the ride goes by. */
+std::vector<float> loudnessAround (const Analysis&, double seconds = 3.0);
+
+/** Where the quiet passages of these files start, and where there is only the
+    room: just over it where it is heard, else far under the music. */
 struct Quiet { double below = -28.0, floor = -55.0; };
 Quiet quietOf (const std::vector<const Analysis*>&);
 
