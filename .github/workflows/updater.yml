@@ -40,11 +40,13 @@ jobs:
           Check ((Get-Item $exe).Length -gt 1MB -and -not (Test-Path "$($to.Vst3)\Oreades Limiter.vst3\left over.txt")) 'an old version is replaced whole'
           Check (@(Get-ChildItem $to.Vst3).Count -eq 1) 'and nothing is left beside it'
 
+          [IO.File]::AppendAllText($dll, 'older')   # not the one about to be installed
+          $length = (Get-Item $dll).Length
           $held = [IO.File]::Open($dll, 'Open', 'Read', 'Read')
           $message = ''
           try { .\tools\update.ps1 @to -Force } catch { $message = "$_" }
           $held.Close()
-          Check ($message -match 'Close Pyramix' -and (Get-Item $dll).Length -gt 1MB) 'a plugin in use is left as it is, and said'
+          Check ($message -match 'Close Pyramix' -and (Get-Item $dll).Length -eq $length) 'a plugin in use is left as it is, and said'
 
           Remove-Item "$env:RUNNER_TEMP\It's a test" -Recurse -Force
           Invoke-Expression (Get-Content .\tools\update.ps1 -Raw)

@@ -339,7 +339,7 @@ int main (int argc, char** argv)
         waitFor();
         const bool chosen = again.settings().style == 1 && again.settings().smoothness == 30.0;
         again.setSize (1320, 900);
-        if (argc > 1) { juce::File f (juce::File::getCurrentWorkingDirectory().getChildFile (argv[1] + juce::String ("-selective.png"))); f.deleteFile(); juce::FileOutputStream s (f); juce::PNGImageFormat().writeImageToStream (again.createComponentSnapshot (again.getLocalBounds(), true, 1.5f), s); }
+        if (argc > 1) { juce::File f (juce::File::getCurrentWorkingDirectory().getChildFile (juce::String (argv[1]) + "-selective.png")); f.deleteFile(); juce::FileOutputStream s (f); juce::PNGImageFormat().writeImageToStream (again.createComponentSnapshot (again.getLocalBounds(), true, 1.5f), s); }
         project.replaceWithText (text.replace ("style=\"0\" ", "").replace ("smoothness=\"50.0\" ", ""));
         again.openProject (project);
         waitFor();
