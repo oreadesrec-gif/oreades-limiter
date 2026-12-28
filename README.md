@@ -17,6 +17,8 @@ Pyramix fermé, dans PowerShell :
 
 Ou double-cliquer sur `tools/Update Oreades.bat`, qui fait la même chose et peut rester sur le Bureau.
 
+Sans GitHub ni compte : `tools/Install Oreades.bat` et `tools/update.ps1`, posés à côté du plugin et de l'application, les installent d'un double-clic.
+
 La commande installe ou remplace le plugin et l'application par la dernière compilation dont les tests sont passés. La première fois, elle propose d'installer l'outil de GitHub (`gh`) et demande de s'y connecter. L'application va dans `%LOCALAPPDATA%\Programs\Oreades`, avec un raccourci sur le Bureau. Si le plugin est en cours d'utilisation, l'ancienne version reste en place.
 
 ## Réglages

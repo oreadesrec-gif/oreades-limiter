@@ -3,7 +3,7 @@ name: Updater
 # Runs the update script for real, in folders of its own, when it changes.
 on:
   push:
-    paths: ['tools/update.ps1', 'tools/Update Oreades.bat', '.github/workflows/updater.yml']
+    paths: ['tools/update.ps1', 'tools/Update Oreades.bat', 'tools/Install Oreades.bat', '.github/workflows/updater.yml']
   workflow_dispatch:
 
 permissions:
@@ -58,3 +58,26 @@ jobs:
           irm 'https://raw.githubusercontent.com/oreadesrec-gif/oreades-limiter/claude/friendly-knuth-uwfhrt/tools/Update%20Oreades.bat' -OutFile $bat
           cmd /c "`"$bat`" < nul"
           Check ($LASTEXITCODE -eq 0) 'the .bat put on the desktop by one line runs from there'
+
+          # The package: everything in one folder, on a computer that has neither git nor the GitHub tool.
+          $box = "$env:RUNNER_TEMP\Oreades & it's a test (1)"
+          $id = gh run list --workflow build.yml --status success --event push --limit 1 --json databaseId --jq '.[0].databaseId'
+          gh run download $id --name Oreades-Limiter-VST3-Windows --dir $box
+          gh run download $id --name Oreades-File-Limiter-Windows --dir $box
+          Copy-Item 'tools\Install Oreades.bat', 'tools\update.ps1' $box
+          Remove-Item "$env:CommonProgramFiles\VST3\Oreades Limiter.vst3", "$env:LOCALAPPDATA\Programs\Oreades" -Recurse -Force
+          $path = $env:Path; $token = $env:GH_TOKEN
+          $env:Path = "$env:SystemRoot\System32;$env:SystemRoot"; $env:GH_TOKEN = ''
+          Check (-not (Get-Command gh, git -ErrorAction SilentlyContinue)) 'neither git nor the GitHub tool here'
+          Start-Process -Wait -FilePath "$box\Install Oreades.bat" -RedirectStandardInput "$env:SystemRoot\win.ini" -RedirectStandardOutput "$env:RUNNER_TEMP\said.txt"
+          Get-Content "$env:RUNNER_TEMP\said.txt"
+          $same = { param ($a, $b) (Test-Path -LiteralPath $b) -and (Get-FileHash -LiteralPath $a).Hash -eq (Get-FileHash -LiteralPath $b).Hash }
+          $in = 'Oreades Limiter.vst3\Contents\x86_64-win\Oreades Limiter.vst3'
+          Check ((& $same "$box\$in" "$env:CommonProgramFiles\VST3\$in") -and (& $same "$box\Oreades File Limiter.exe" "$env:LOCALAPPDATA\Programs\Oreades\Oreades File Limiter.exe")) 'the package installs both, to the last bit'
+          Start-Process -Wait -FilePath "$box\Install Oreades.bat" -RedirectStandardInput "$env:SystemRoot\win.ini" -RedirectStandardOutput "$env:RUNNER_TEMP\said.txt"
+          Check ((Get-Content "$env:RUNNER_TEMP\said.txt" -Raw) -match 'Done') 'and again over itself'
+          New-Item -ItemType Directory "$env:RUNNER_TEMP\alone" | Out-Null
+          Copy-Item 'tools\Install Oreades.bat' "$env:RUNNER_TEMP\alone"
+          Start-Process -Wait -FilePath "$env:RUNNER_TEMP\alone\Install Oreades.bat" -RedirectStandardInput "$env:SystemRoot\win.ini" -RedirectStandardOutput "$env:RUNNER_TEMP\said.txt"
+          Check ((Get-Content "$env:RUNNER_TEMP\said.txt" -Raw) -match 'Extract All') 'started inside the .zip, it says what to do'
+          $env:Path = $path; $env:GH_TOKEN = $token
