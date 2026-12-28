@@ -53,3 +53,8 @@ jobs:
           Remove-Item "$env:CommonProgramFiles\VST3\Oreades Limiter.vst3", "$env:LOCALAPPDATA\Programs\Oreades" -Recurse -Force
           cmd /c '"tools\Update Oreades.bat" < nul'
           Check ($LASTEXITCODE -eq 0 -and (Test-Path "$env:CommonProgramFiles\VST3\Oreades Limiter.vst3") -and (Test-Path "$env:LOCALAPPDATA\Programs\Oreades\Oreades File Limiter.exe")) 'and by a double-click on the .bat'
+
+          $bat = "$([Environment]::GetFolderPath('Desktop'))\Update Oreades.bat"
+          irm 'https://raw.githubusercontent.com/oreadesrec-gif/oreades-limiter/claude/friendly-knuth-uwfhrt/tools/Update%20Oreades.bat' -OutFile $bat
+          cmd /c "`"$bat`" < nul"
+          Check ($LASTEXITCODE -eq 0) 'the .bat put on the desktop by one line runs from there'
