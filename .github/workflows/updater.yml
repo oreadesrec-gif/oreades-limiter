@@ -3,7 +3,7 @@ name: Updater
 # Runs the update script for real, in folders of its own, when it changes.
 on:
   push:
-    paths: ['tools/update.ps1', '.github/workflows/updater.yml']
+    paths: ['tools/update.ps1', 'tools/Update Oreades.bat', '.github/workflows/updater.yml']
   workflow_dispatch:
 
 permissions:
@@ -49,3 +49,7 @@ jobs:
           Remove-Item "$env:RUNNER_TEMP\It's a test" -Recurse -Force
           Invoke-Expression (Get-Content .\tools\update.ps1 -Raw)
           Check ((Test-Path "$env:CommonProgramFiles\VST3\Oreades Limiter.vst3") -and (Test-Path "$env:LOCALAPPDATA\Programs\Oreades\Oreades File Limiter.exe")) 'as one line, in the usual folders'
+
+          Remove-Item "$env:CommonProgramFiles\VST3\Oreades Limiter.vst3", "$env:LOCALAPPDATA\Programs\Oreades" -Recurse -Force
+          cmd /c '"tools\Update Oreades.bat" < nul'
+          Check ($LASTEXITCODE -eq 0 -and (Test-Path "$env:CommonProgramFiles\VST3\Oreades Limiter.vst3") -and (Test-Path "$env:LOCALAPPDATA\Programs\Oreades\Oreades File Limiter.exe")) 'and by a double-click on the .bat'
