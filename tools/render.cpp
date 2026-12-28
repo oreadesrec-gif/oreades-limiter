@@ -1,5 +1,6 @@
 // Runs the limiter on a WAV file from the command line: writes the master and
 // what was removed, and prints what the limiter did. No JUCE.
+#include "Engine.h"
 #include "offline/Offline.h"
 #include "GainSmoother.h"
 #include <cstdio>
@@ -340,12 +341,15 @@ void usage()
                  "  --loudness -16      integrated loudness wanted, in LUFS, for all the files together: finds the one gain that gives it\n"
                  "  --suggest           takes the gain and the ceiling from the files: the most gain that leaves the limiter a light task\n"
                  "  --ceiling -1        maximum true peak in dBTP (default -1)\n"
-                 "  --selectivity 60    from 0 to 100%% (default 60)\n"
+                 "  --style transparent transparent (default): one gain, lowered around each peak for the shortest time the music hides;\n"
+                 "                      selective: lowers only the bands that make the peak. The settings marked (selective) choose it\n"
+                 "  --smoothness 50     transparent style, from 0 (shortest gestures, loudest) to 100%% (smoothest) (default 50)\n"
+                 "  --selectivity 60    (selective) from 0 to 100%% (default 60)\n"
                  "  --clip 2            clip depth in dB (default 0: off)\n"
                  "  --softness 50       softness of the clip, from 0 to 100%% (default 0: hard)\n"
                  "  --short-peak 1      time over the ceiling, in ms, up to which a peak is clipped at full depth\n"
                  "  --long-peak 3.5     time, in ms, from which it is left to the limiter\n"
-                 "  --release short     how the gain comes back: short (default) or fitted after a short, isolated peak; steady holds it through held chords\n"
+                 "  --release short     (selective) how the gain comes back: short (default) or fitted after a short, isolated peak; steady holds it through held chords\n"
                  "  --lift 6            raises the quiet passages by this much at most, in dB (default 0: off); the loud ones are untouched\n"
                  "  --lift-below -28    loudness under which a passage is quiet, in LUFS (default: from the files)\n"
                  "  --lift-strength 50  part of the distance to that loudness that is made up, in %% (default 50)\n"
@@ -354,8 +358,8 @@ void usage()
                  "  --range 20          loudness range wanted at most, in LU (EBU Tech 3342): a slow gain ride before the limiter\n"
                  "  --range-from quiet  what the ride moves: quiet (raises the quiet passages, default), loud (lowers the loud ones) or both\n"
                  "  --range-time 6      seconds a gain move takes (default 6)\n"
-                 "  --mid-side          mid and side processed separately\n"
-                 "  --protect 60        in mid/side: from -100 (mid protected) to 100 (side protected)\n"
+                 "  --mid-side          (selective) mid and side processed separately\n"
+                 "  --protect 60        (selective) in mid/side: from -100 (mid protected) to 100 (side protected)\n"
                  "  --events 10         how many of the places where the limiter worked are listed, deepest first (default 10)\n"
                  "  --out path          start of the names of the files written (one file only; default: next to the file)\n"
                  "  --folder path       where the files are written (default: next to each file)\n"
@@ -369,6 +373,7 @@ void usage()
 
 int main_ (const std::vector<fs::path>& args)
 {
+    bool styleGiven = false, implied = false;   // a setting of the selective style chooses it
     Settings set;
     fs::path prefix, folder;
     std::vector<fs::path> inputs;
@@ -395,12 +400,21 @@ int main_ (const std::vector<fs::path>& args)
         else if (a == "--loudness") ok = value (-40.0, -5.0, set.loudness);
         else if (a == "--suggest") wantSuggestion = true;
         else if (a == "--ceiling") ok = value (-12.0, 0.0, set.ceiling);
-        else if (a == "--selectivity") ok = value (0.0, 100.0, set.selectivity);
+        else if (a == "--style")
+        {
+            const auto which = word();
+            if (which == "transparent") set.style = limiter::Engine::transparent;
+            else if (which == "selective") set.style = limiter::Engine::selective;
+            else ok = false;
+            styleGiven = true;
+        }
+        else if (a == "--smoothness") ok = value (0.0, 100.0, set.smoothness);
+        else if (a == "--selectivity") { ok = value (0.0, 100.0, set.selectivity); implied = true; }
         else if (a == "--clip") ok = value (0.0, 6.0, set.clip);
         else if (a == "--softness") ok = value (0.0, 100.0, set.softness);
         else if (a == "--short-peak") ok = value (0.0, 1000.0, set.shortCrest);
         else if (a == "--long-peak") ok = value (0.0, 1000.0, set.longCrest);
-        else if (a == "--protect") ok = value (-100.0, 100.0, set.protect);
+        else if (a == "--protect") { ok = value (-100.0, 100.0, set.protect); implied = true; }
         else if (a == "--lift") ok = value (0.0, 18.0, set.lift);
         else if (a == "--lift-below") { ok = value (-60.0, -8.0, set.liftBelow); belowGiven = true; }
         else if (a == "--lift-strength") ok = value (0.0, 100.0, set.liftStrength);
@@ -419,13 +433,14 @@ int main_ (const std::vector<fs::path>& args)
         }
         else if (a == "--release")
         {
+            implied = true;
             const auto which = word();
             if (which == "steady") set.returnStyle = ReleaseState::steady;
             else if (which == "short") set.returnStyle = ReleaseState::shortened;
             else if (which == "fitted") set.returnStyle = ReleaseState::fitted;
             else ok = false;
         }
-        else if (a == "--mid-side") set.midSide = true;
+        else if (a == "--mid-side") set.midSide = implied = true;
         else if (a == "--24") set.bits = 24;   // its former name
         else if (a == "--bits") { double bits = 0.0; ok = value (16.0, 32.0, bits) && (bits == 16.0 || bits == 24.0 || bits == 32.0); if (ok) set.bits = (int) bits; }
         else if (a == "--no-delta") wantDelta = false;
@@ -436,6 +451,7 @@ int main_ (const std::vector<fs::path>& args)
         else inputs.push_back (args[i]);
         if (! ok) { std::printf ("\nSetting not understood: %s\n", a.c_str()); usage(); return 2; }
     }
+    if (implied && ! styleGiven) set.style = limiter::Engine::selective;
     if (inputs.empty() || (inputs.size() > 1 && ! prefix.empty())) { usage(); return 2; }
 
     std::vector<Analysis> files (inputs.size());

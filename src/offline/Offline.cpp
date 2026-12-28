@@ -227,6 +227,8 @@ std::string render (const fs::path& input, const fs::path& masterPath, const fs:
     Engine engine;
     engine.setGain ((float) fromDb (set.gain));
     engine.setCeiling ((float) fromDb (set.ceiling));
+    engine.setStyle (set.style);
+    engine.setSmoothness ((float) (set.smoothness * 0.01));
     engine.setSelectivity ((float) (set.selectivity * 0.01));
     engine.setClip ((float) fromDb (-set.clip));
     engine.setClipSoftness ((float) (set.softness * 0.01));
@@ -274,7 +276,7 @@ std::string render (const fs::path& input, const fs::path& masterPath, const fs:
     std::vector<float> drivenPeak (steps, 0.0f);
     std::vector<unsigned char> bandAt (steps, 0), bandSide (steps, 0);
     const auto leads = engine.meterLeads();
-    const auto place = [&] (uint64_t fed, int lead) -> long long { return ((long long) fed - (latency - lead)) / step; };
+    const auto place = [&] (uint64_t fed, int length, int lead) -> long long { return ((long long) fed - length / 2 - (latency - lead)) / step; };   // the middle of what was just read
 
     std::vector<float> left (kBlock), right (kBlock), drivenL (kBlock), drivenR (kBlock), removedL (kBlock), removedR (kBlock);
     Dither dither (set.bits);
@@ -323,7 +325,7 @@ std::string render (const fs::path& input, const fs::path& masterPath, const fs:
             wide = std::max (wide, wideNow); clip = std::max (clip, clipNow);
             const auto put = [&] (std::vector<float>& curve, float value, int lead)
             {
-                const long long k = place (fed, lead);
+                const long long k = place (fed, len, lead);
                 if (value <= 0.0f || k < 0 || k >= (long long) curve.size()) return false;
                 const float d = reductionDb (value);
                 if (d <= curve[(size_t) k]) return false;
@@ -334,7 +336,7 @@ std::string render (const fs::path& input, const fs::path& masterPath, const fs:
             put (res.wideCurve, wideNow, leads.wide);
             if (put (res.bandCurve, bandNow, leads.bands))
             {
-                const auto k = (size_t) place (fed, leads.bands);
+                const auto k = (size_t) place (fed, len, leads.bands);
                 bandAt[k] = (unsigned char) where; bandSide[k] = onSide ? 1 : 0;
             }
         }
@@ -411,8 +413,8 @@ std::string render (const fs::path& input, const fs::path& masterPath, const fs:
             e.clip = std::max (e.clip, res.clipCurve[i]);
             e.wide = std::max (e.wide, res.wideCurve[i]);
             if (res.bandCurve[i] > e.bands) { e.bands = res.bandCurve[i]; e.bandHz = engine.bandCentre (bandAt[i]); e.side = bandSide[i] != 0; }
-            top = std::max (top, drivenPeak[i]);
         }
+        for (size_t i = k > 0 ? k - 1 : k; i <= std::min (end + 1, steps - 1); ++i) top = std::max (top, drivenPeak[i]);   // a dip of a millisecond may be counted one step away from its peak
         e.over = (float) dB (top / ceilingLinear);
         res.active += e.length;
         res.events.push_back (e);
@@ -817,10 +819,11 @@ std::string describe (const std::string& fileName, const std::string& masterName
     const bool rode = ! r.ride.gain.empty();
 
     add ("\n  file       : %s, %.0f Hz, %d-bit%s, %s, %s\n", fileName.c_str(), a.rate, a.bits, a.isFloat ? " float" : "", a.channels == 1 ? "mono" : "stereo", length (a.seconds()).c_str());
-    add ("  settings   : gain %s dB, ceiling %s dBTP, selectivity %s%%, clip %s dB", signedNum (set.gain).c_str(), num (set.ceiling).c_str(), num (set.selectivity, 0).c_str(), num (set.clip).c_str());
+    add ("  settings   : gain %s dB, ceiling %s dBTP, %s %s%%, clip %s dB", signedNum (set.gain).c_str(), num (set.ceiling).c_str(),
+         set.style == Engine::selective ? "selective style, selectivity" : "transparent style, smoothness", num (set.style == Engine::selective ? set.selectivity : set.smoothness, 0).c_str(), num (set.clip).c_str());
     if (set.clip > 0.0) add (" (softness %s%%)", num (set.softness, 0).c_str());
-    add (", release %s", set.returnStyle == ReleaseState::steady ? "steady" : set.returnStyle == ReleaseState::fitted ? "fitted" : "short");
-    if (set.midSide)
+    if (set.style == Engine::selective) add (", release %s", set.returnStyle == ReleaseState::steady ? "steady" : set.returnStyle == ReleaseState::fitted ? "fitted" : "short");
+    if (set.style == Engine::selective && set.midSide)
     {
         add (", mid/side");
         if (std::abs (set.protect) >= 0.5) add (" (%s protected %s%%)", set.protect > 0 ? "side" : "mid", num (std::abs (set.protect), 0).c_str());
@@ -871,8 +874,8 @@ std::string describe (const std::string& fileName, const std::string& masterName
             add ("bands %s dB around %s", num (most).c_str(), hz (r.bandHz).c_str());
             if (set.midSide) add (" (%s)", r.sideMost ? "side" : "mid");
         }
-        else add ("bands 0 dB");
-        add (", wideband %s dB, clip %s dB\n", num (r.wide).c_str(), num (r.clip).c_str());
+        else if (set.style == Engine::selective) add ("bands 0 dB");
+        add (most > 0.005 || set.style == Engine::selective ? ", wideband %s dB, clip %s dB\n" : "%s dB, clip %s dB\n", num (r.wide).c_str(), num (r.clip).c_str());
 
         if (eventsShown > 0 && ! r.events.empty())
         {

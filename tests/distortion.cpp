@@ -52,7 +52,7 @@ static int returnStyle = ReleaseState::shortened;   // first argument: 0 steady,
 static std::vector<double> render (double sr, const std::vector<Tone>& tones, float sel, float clip = 1.0f, float soft = 0.0f, bool anyLength = true)
 {
     Engine e; e.prepare (sr, 1024);
-    e.setCeiling (std::pow (10.0f, -0.05f)); e.setSelectivity (sel); e.setClip (clip); e.setClipSoftness (soft); e.setReturn (returnStyle);
+    e.setCeiling (std::pow (10.0f, -0.05f)); e.setStyle (sel < 0.0f ? Engine::transparent : Engine::selective); e.setSelectivity (std::max (0.0f, sel)); e.setClip (clip); e.setClipSoftness (soft); e.setReturn (returnStyle);
     if (anyLength) e.setClipTimes (1000.0f, 2000.0f);   // to measure the clipper itself, on a held tone
     const int n = (int) (6 * sr) + kSize;
     std::vector<float> l ((size_t) n), r;
@@ -70,7 +70,7 @@ int main (int argc, char** argv)
     {
         std::printf ("\n%.0f Hz, single tone          THD dB (<=20 kHz, >20 kHz) | aliasing dB (<=20 kHz) | rest\n", sr);
         for (double over : { 3.0, 6.0 })
-            for (float sel : { 0.0f, 0.6f, 1.0f })
+            for (float sel : { -1.0f, 0.0f, 0.6f, 1.0f })   // -1: the transparent style
                 for (double want : { 30.0, 50.0, 100.0, 1000.0, 3000.0, 6000.0, 14000.0 })
                 {
                     int bin = (int) std::lround (want * kSize / sr) | 1;
@@ -136,7 +136,7 @@ int main (int argc, char** argv)
 
     std::printf ("\n44100 Hz, two tones, +3 dB: everything that is not the tones\n");
     for (auto t : { std::array<double, 3> { 60, 7000, 0.25 }, { 440, 660, 1.0 }, { 13000, 14000, 1.0 }, { 100, 1000, 1.0 } })
-        for (float sel : { 0.0f, 0.6f, 1.0f })
+        for (float sel : { -1.0f, 0.0f, 0.6f, 1.0f })   // -1: the transparent style
         {
             const int a = (int) std::lround (t[0] * kSize / 44100) | 1, b = (int) std::lround (t[1] * kSize / 44100) | 1;
             const double g = ceiling * std::pow (10, 0.15) / (1 + t[2]);

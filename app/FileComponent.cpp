@@ -1,3 +1,4 @@
+#include "Engine.h"
 #include "FileComponent.h"
 
 namespace app
@@ -717,8 +718,9 @@ void WaveView::paintStill (juce::Graphics& g)
     }
     g.setFont (font (12.0f, 500));
     auto legend = juce::Rectangle<float> (6.0f, lane + kLane - 17.0f, 400.0f, 15.0f);
-    g.setColour (earth.cut);       g.drawText ("Targeted bands", legend.removeFromLeft (106.0f), juce::Justification::centredLeft);
-    g.setColour (earth.wide);      g.drawText ("Wideband", legend.removeFromLeft (76.0f), juce::Justification::centredLeft);
+    const bool bands = result == nullptr ? selective : result->bands > 0.005 || result->sides > 0.005;
+    if (bands) { g.setColour (earth.cut); g.drawText ("Targeted bands", legend.removeFromLeft (106.0f), juce::Justification::centredLeft); }
+    g.setColour (earth.wide);      g.drawText (bands ? "Wideband" : "Limiter", legend.removeFromLeft (76.0f), juce::Justification::centredLeft);
     g.setColour (earth.clipped);   g.drawText ("Clip", legend.removeFromLeft (50.0f), juce::Justification::centredLeft);
     g.setColour (earth.dim);
     g.drawText (number (-kCutRange, 0) + " dB", juce::Rectangle<float> ((float) w - 70.0f, lane + kLane - 17.0f, 70.0f, 15.0f), juce::Justification::centredRight);
@@ -1033,6 +1035,8 @@ FileComponent::FileComponent (bool withAudio) : audioWanted (withAudio)
     clip.setRange (0.0, 6.0, 0.1);
     fine (ceiling, -6.0, 0.0, -1.0, 104, "", [] (double v) { return number ((float) v) + " dBTP"; });
     ceiling.setRange (-6.0, 0.0, 0.1);
+    fine (smoothness, 0.0, 100.0, 50.0, 48, "How far what the limiter adds stays under what the ear can hear behind the music. 0%: right under it, the shortest gestures, the loudest. 100%: far under it, slower and smoother.",
+          [] (double v) { return juce::String (juce::roundToInt (v)) + "%"; });
     fine (selectivity, 0.0, 100.0, 60.0, 48, tips[2], [] (double v) { return juce::String (juce::roundToInt (v)) + "%"; });
     fine (softness, 0.0, 100.0, 0.0, 104, "0%: hard clip. Higher, the corner becomes a curve that starts under the clip level, with fewer high harmonics. The peak ends at the same height.",
           [] (double v) { return "softness " + juce::String (juce::roundToInt (v)) + "%"; });
@@ -1040,13 +1044,16 @@ FileComponent::FileComponent (bool withAudio) : audioWanted (withAudio)
           [] (double v) { return std::abs (v) < 0.5 ? juce::String ("Neutral") : juce::String (v > 0.0 ? "Side " : "Mid ") + juce::String (juce::roundToInt (std::abs (v))) + "%"; });
     fine (range, 6.0, 30.0, 20.0, 104, "The loudness range (EBU Tech 3342) the master must stay within. The whole file is read first, then a slow gain ride is applied before the limiter, and the result is measured.",
           [] (double v) { return "within " + juce::String (juce::roundToInt (v)) + " LU"; });
-    for (auto* l : { &releaseName, &selectivityName })
+    for (auto* l : { &releaseName, &selectivityName, &smoothnessName })
     {
         l->setFont (font (13.5f, 500));
         l->setBorderSize ({ 0, 0, 0, 0 });
         l->setInterceptsMouseClicks (false, false);
         addAndMakeVisible (l);
     }
+    smoothnessName.setText ("Smoothness", juce::dontSendNotification);
+    style.onChange = [this] { settingsChanged(); };
+    addAndMakeVisible (style);
     selectivityName.setText ("Selectivity", juce::dontSendNotification);
     releaseName.setText ("Release", juce::dontSendNotification);
     release.setIndex (1);
@@ -1201,6 +1208,8 @@ Settings FileComponent::settings() const
     s.gain = gainKnob.slider.getValue();
     s.clip = clip.getValue();
     s.ceiling = ceiling.getValue();
+    s.style = style.index();
+    s.smoothness = smoothness.getValue();
     s.selectivity = selectivity.getValue();
     s.softness = softness.getValue();
     s.returnStyle = release.index();
@@ -1280,6 +1289,10 @@ void FileComponent::settingsChanged()
     const auto s = settings();
     softness.setEnabled (s.clip > 0.0);
     spared.setEnabled (s.midSide);
+    const bool bands = s.style == limiter::Engine::selective;
+    wave.setSelective (bands);
+    for (auto* c : std::initializer_list<juce::Component*> { &smoothness, &smoothnessName }) c->setVisible (! bands);
+    for (auto* c : std::initializer_list<juce::Component*> { &selectivity, &selectivityName, &release, &releaseName, &midSide, &spared }) c->setVisible (bands);
     range.setEnabled (rangeOn.getToggleState());
     rangeFrom.setEnabled (rangeOn.getToggleState());
     rangeFrom.setAlpha (rangeOn.getToggleState() ? 1.0f : 0.4f);
@@ -1772,7 +1785,7 @@ void FileComponent::poll()
 //==============================================================================
 std::vector<std::pair<const char*, const juce::Slider*>> FileComponent::sliders() const
 {
-    return { { "gain", &gainKnob.slider }, { "clip", &clip }, { "ceiling", &ceiling }, { "selectivity", &selectivity }, { "loudness", &target.slider },
+    return { { "gain", &gainKnob.slider }, { "clip", &clip }, { "ceiling", &ceiling }, { "smoothness", &smoothness }, { "selectivity", &selectivity }, { "loudness", &target.slider },
              { "softness", &softness }, { "protect", &spared }, { "range", &range }, { "lift", &lift[0] }, { "liftBelow", &lift[1] }, { "liftStrength", &lift[2] },
              { "liftFloor", &lift[3] }, { "liftTime", &lift[4] } };
 }
@@ -1789,6 +1802,7 @@ std::unique_ptr<juce::XmlElement> FileComponent::state (const juce::File& from) 
     set->setAttribute ("liftOn", liftOn.getToggleState());
     set->setAttribute ("rangeOn", rangeOn.getToggleState());
     set->setAttribute ("rangeFrom", rangeFrom.index());
+    set->setAttribute ("style", style.index());
     set->setAttribute ("release", release.index());
     set->setAttribute ("midSide", midSide.getToggleState());
     auto* out = xml->createNewChildElement ("output");
@@ -1815,6 +1829,7 @@ void FileComponent::restore (const juce::XmlElement& xml)
         liftOn.setToggleState (set->getBoolAttribute ("liftOn"), juce::dontSendNotification);
         rangeOn.setToggleState (set->getBoolAttribute ("rangeOn"), juce::dontSendNotification);
         rangeFrom.setIndex (juce::jlimit (0, 2, set->getIntAttribute ("rangeFrom")));
+        style.setIndex (juce::jlimit (0, 1, set->getIntAttribute ("style")));   // a project from before the transparent style opens in it
         release.setIndex (juce::jlimit (0, 2, set->getIntAttribute ("release", 1)));
         midSide.setToggleState (set->getBoolAttribute ("midSide"), juce::dontSendNotification);
     }
@@ -2146,14 +2161,19 @@ void FileComponent::resized()
     }
     {
         auto a = cards[2].reduced (12, 9);
+        style.setBounds (a.removeFromTop (26));
+        auto large = a.withTrimmedTop (15).withHeight (24);
+        smoothnessName.setBounds (large.removeFromLeft (84));
+        smoothness.setBounds (large);
+        a.removeFromTop (3);
         auto row = a.removeFromTop (24);
         selectivityName.setBounds (row.removeFromLeft (76));
         selectivity.setBounds (row);
-        a.removeFromTop (7);
-        row = a.removeFromTop (26);
+        a.removeFromTop (1);
+        row = a.removeFromTop (25);
         releaseName.setBounds (row.removeFromLeft (62));
         release.setBounds (row);
-        a.removeFromTop (7);
+        a.removeFromTop (1);
         row = a.removeFromTop (24);
         midSide.setBounds (row.removeFromLeft (100));
         row.removeFromLeft (4);

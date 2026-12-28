@@ -25,6 +25,7 @@ public:
     void setResult (const Result*, const limiter::offline::fs::path& = {});      // null: none, or no longer that of the settings
     void setLevels (double gainDb, double ceilingDb);
     void setRide (const limiter::offline::Ride&);   // the slow gain ahead of the limiter, drawn on the loudness
+    void setSelective (bool s) { if (selective != s) { selective = s; redraw(); } }
     void setQuiet (bool shown, double below, double floor);   // LUFS
     void showAll();
     void showEvent (const Event&);
@@ -37,7 +38,8 @@ public:
     void look (double start, double length) { setView (start, length); }
     void paintScale (juce::Graphics&, int width) const;  // the levels, beside the picture
     std::function<void()> onRedraw;
-    static constexpr float kAxis = 22.0f, kLane = 104.0f, kTags = 92.0f;   // kTags: at the right, for the names of the levels
+    bool selective = false;                      // the style chosen: what the legend names before there is a result
+    static constexpr float kAxis = 22.0f, kLane = 116.0f, kTags = 92.0f;   // kTags: at the right, for the names of the levels
     int across() const { return juce::jmax (1, getWidth() - (int) kTags); }   // of the music
     juce::Rectangle<float> pill (Handle) const;  // what is held to move a level
     juce::Rectangle<float> roomMark() const;     // where the room is heard alone; empty: nowhere, or out of sight
@@ -306,14 +308,17 @@ private:
     // clipping, the limiter. The levels themselves are moved on the picture.
     std::array<juce::Rectangle<int>, 3> cards;
     Fader gainKnob { "Gain", "dB", 34.0f };
-    juce::Slider clip, ceiling, selectivity;      // the ceiling, lift[1] and lift[3] are never seen: they hold the levels of the picture
+    juce::Slider clip, ceiling, smoothness, selectivity;      // the ceiling, lift[1] and lift[3] are never seen: they hold the levels of the picture
     Fader target { "Loudness wanted", "LUFS", 34.0f };                                  // the loudness wanted, in the place of the gain
     Choices gainBy { { "By gain", "By loudness" },
                      { "The gain is set by hand.",
                        "The integrated loudness is set, all the files taken together. The one gain that gives it is found by rendering and measuring; the levels between the tracks stay as they are." } };
     bool byLoudness() const noexcept { return gainBy.index() == 1; }
     juce::Slider softness, spared, range;
-    juce::Label releaseName, selectivityName;
+    juce::Label releaseName, selectivityName, smoothnessName;
+    Choices style { { "Transparent", "Selective" },
+                    { "One gain for the whole signal, lowered around each peak for the shortest time the music hides. The balance between the frequencies and between the channels never moves.",
+                      "Only the bands that make a peak are lowered. The rest keeps its level, and the balance between the frequencies moves with the peaks." } };
     juce::ToggleButton midSide, rangeOn, liftOn;
     std::array<juce::Slider, 5> lift;             // most, under, strength, room, time
     Choices release { { "Steady", "Short", "Fitted" },

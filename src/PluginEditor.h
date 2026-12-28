@@ -118,6 +118,7 @@ public:
     void setMorning (bool);
 
 private:
+    void showStyle (int);
     void timerCallback() override { refresh(); }
     void choosePreset();
     void savePreset();
@@ -145,8 +146,10 @@ private:
     LightButton light;
 
     // on the ground
-    Fader gain { "Gain", "dB", 42.0f }, raise { "Raise quiet passages", "dB at most", 42.0f, Fader::leaf }, selectivity { "Selectivity", "%", 42.0f };
-    std::unique_ptr<Attachment> gainLink, raiseLink, selectivityLink;
+    Fader gain { "Gain", "dB", 42.0f }, raise { "Raise quiet passages", "dB at most", 42.0f, Fader::leaf }, smoothness { "", "% smoothness", 42.0f }, selectivity { "", "% selectivity", 42.0f };
+    std::unique_ptr<Attachment> gainLink, raiseLink, smoothnessLink, selectivityLink;
+    Choices style;
+    juce::ParameterAttachment styleLink;
     juce::ToggleButton liftOn;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> liftLink, midSideLink;
     juce::TextButton advancedButton;

@@ -68,7 +68,7 @@ public:
     bool riding() const noexcept { return riderOn; }
 
 private:
-    std::atomic<float> *gain, *ceiling, *selectivity, *clip, *clipSoftness, *midSide, *midSideBias, *returnStyle, *liftOn, *liftMost, *liftBelow, *liftStrength, *liftFloor, *liftAhead, *bypass;
+    std::atomic<float> *gain, *ceiling, *style, *smoothness, *selectivity, *clip, *clipSoftness, *midSide, *midSideBias, *returnStyle, *liftOn, *liftMost, *liftBelow, *liftStrength, *liftFloor, *liftAhead, *bypass;
     void setParameter (const juce::String& id, float value);
     juce::ValueTree other;
     void parameterChanged (const juce::String&, float) override { triggerAsyncUpdate(); }

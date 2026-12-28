@@ -1,5 +1,6 @@
 #pragma once
 #include "Clipper.h"
+#include "Dips.h"
 #include "Fft.h"
 #include "GainSmoother.h"
 #include "Ring.h"
@@ -12,9 +13,14 @@
 
 namespace limiter
 {
-/** Stereo mastering limiter that lowers only the bands that make a peak.
+/** Stereo mastering limiter, in one of two styles after an optional clipper, which
+    takes the top of each crest, by a set depth at most.
 
-    0. An optional clipper takes the top of each crest, by a set depth at most.
+    Transparent: one gain for the whole signal, lowered around each peak for the
+    shortest time the music hides (see Dips). The balance between the frequencies and
+    between the channels never moves.
+
+    Selective: lowers only the bands that make a peak.
     1. A linear-phase bank splits the signal into bands whose sum is the signal.
     2. At each sample whose true peak passes the ceiling, the value of every band
        at that instant is its share of the peak. The reduction goes to the bands
@@ -22,7 +28,9 @@ namespace limiter
        are two parts, lowered separately.
     3. output = delayed input - sum (reduction x band): with no reduction the
        output is the input, bit for bit.
-    4. A wideband true-peak stage catches what is left.
+
+    In both, a wideband true-peak stage catches what is left. Both have the same
+    latency, and a change of style applies from the sample where it is made.
 
     The bank is the costly part, and it is only needed around a peak and while a
     band is still lowered: the rest of the time it does not run. */
@@ -32,6 +40,8 @@ public:
     static constexpr int kBands = 22;
     static constexpr int kParts = 2 * kBands;   // the middle of each band, then its sides
 
+    enum Style { transparent, selective };
+
     struct Output { const float *original[2], *driven[2]; };
 
     void prepare (double sampleRate, int maxBlock);
@@ -40,7 +50,11 @@ public:
 
     void setGain (float linear) noexcept        { gainTarget = linear; }
     void setCeiling (float linear) noexcept     { ceiling = linear; }
-    /** 0 = a wideband limiter, 1 = the bands that make the peak take all they can. */
+    void setStyle (int wanted) noexcept         { style = wanted; }
+    /** Transparent: how far what the limiter adds stays under the masking threshold of the
+        music. 0 = right under it, the shortest gestures; 1 = 12 dB under it, the smoothest. */
+    void setSmoothness (float amount) noexcept  { smoothness = amount; }
+    /** Selective, like all that follows but the clipper: 0 = a wideband limiter, 1 = the bands that make the peak take all they can. */
     void setSelectivity (float amount) noexcept { selectivity = amount; }
     /** What the clipper leaves of a crest at most: 1 = off, 0.5 = up to 6 dB clipped. */
     void setClip (float keep) noexcept          { clipTarget = keep; }
@@ -112,6 +126,9 @@ private:
     int restAge = 0;                 // samples since a band was last lowered
     int restSpan = 0;                // after which the smoothers hold nothing
 
+    Dips dips;
+    Ring theirs;                     // 1 where the sample came in under the selective style: its peaks are for the bands
+    std::vector<float> dipTrail;     // what the dips took, on its way through the last stage. For the display
     std::array<ReleaseState, kParts> release;
     std::array<GainSmoother, kParts> smoother;
     std::array<float, kParts> reduction {};
@@ -128,6 +145,8 @@ private:
     std::atomic<float> gainTarget { 1.0f }, ceiling { 0.891f }, selectivity { 0.6f }, clipTarget { 1.0f }, clipSoftness { 0.0f }, clipShort { 0.001f }, clipLong { 0.0035f };
     std::atomic<float> midSideBias { 0.0f };
     std::atomic<bool> midSide { false };
+    std::atomic<int> style { transparent };
+    std::atomic<float> smoothness { 0.5f };
     std::atomic<int> returnStyle { ReleaseState::shortened };
     std::vector<float> outOriginal[2], outDriven[2];
     std::array<std::atomic<float>, kParts> bandMeter {};

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(OreadesLimiter VERSION 0.16.0 LANGUAGES C CXX)
+project(OreadesLimiter VERSION 0.17.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -19,7 +19,7 @@ FetchContent_Declare(JUCE
 FetchContent_MakeAvailable(JUCE)
 
 # Engine: plain C++, no JUCE, so it can be unit-tested on its own.
-add_library(limiter_engine STATIC src/Fft.cpp src/Engine.cpp)
+add_library(limiter_engine STATIC src/Fft.cpp src/Dips.cpp src/Engine.cpp)
 target_include_directories(limiter_engine PUBLIC src)
 set_target_properties(limiter_engine PROPERTIES POSITION_INDEPENDENT_CODE ON)
 if(MSVC)
@@ -63,7 +63,9 @@ target_link_libraries(OreadesLimiter
 enable_testing()
 add_executable(engine_test tests/engine_test.cpp)
 target_link_libraries(engine_test PRIVATE limiter_engine)
-add_test(NAME engine_test COMMAND engine_test)
+foreach(part transparent low-rates high-rates rest)
+    add_test(NAME engine_${part} COMMAND engine_test ${part})
+endforeach()
 
 # Not a test: prints distortion and aliasing figures.
 add_executable(distortion tests/distortion.cpp)

@@ -390,6 +390,10 @@ LimiterEditor::LimiterEditor (LimiterProcessor& p)
     : AudioProcessorEditor (p), processor (p), relief (p), readings (p), peaks (p),
       listen ({ "Master", "Original", "Delta" }, { "The final result", "The input signal, without the gain or the limiter", "Only what the limiter removes" }, true),
       slots ({ "A", "B" }, { "The first set of settings", "The second set of settings, to compare. It starts as a copy of the first." }, true),
+      style ({ "Transparent", "Selective" },
+             { "One gain for the whole signal, lowered around each peak for the shortest time the music hides. The balance between the frequencies and between the channels never moves.",
+               "Only the bands that make a peak are lowered. The rest keeps its level, and the balance between the frequencies moves with the peaks." }),
+      styleLink (*p.state.getParameter ("style"), [this] (float v) { showStyle (juce::roundToInt (v)); }),
       release ({ "Steady", "Short", "Fitted" },
                { "Holds the gain for as long as the sound is held, so that it does not breathe with the beats of a chord (organ, strings, choir). The steadiest, and the least loud: on a dense passage it takes about 1 to 1.5 LU more.",
                  "After a short, isolated peak the gain comes back in a few milliseconds. A held note keeps its slow release.",
@@ -422,14 +426,19 @@ LimiterEditor::LimiterEditor (LimiterProcessor& p)
     // --- on the ground: the settings that matter most of the time
     gainLink = std::make_unique<Attachment> (processor.state, "gain", gain.slider);
     raiseLink = std::make_unique<Attachment> (processor.state, "liftmax", raise.slider);
+    smoothnessLink = std::make_unique<Attachment> (processor.state, "smooth", smoothness.slider);
     selectivityLink = std::make_unique<Attachment> (processor.state, "selectivity", selectivity.slider);
     gain.showFigure (1);
     raise.showFigure (1);
+    smoothness.showFigure (0);
     selectivity.showFigure (0);
     gain.slider.setTooltip ("Gain applied before the limiter.");
     raise.slider.setTooltip ("A slow gain ahead of the limiter that raises the quiet passages, by this much at most, and leaves the loud ones untouched. Which passages are quiet is set in Advanced.");
+    smoothness.slider.setTooltip ("How far what the limiter adds stays under what the ear can hear behind the music. 0%: right under it, the shortest gestures, the loudest. 100%: far under it, slower and smoother.");
     selectivity.slider.setTooltip ("0%: a wideband limiter. 100%: the bands that make a peak take all the reduction they can, 6 dB at most each.");
-    for (auto* f : { &gain, &raise, &selectivity }) addAndMakeVisible (f);
+    for (auto* f : { &gain, &raise, &smoothness, &selectivity }) addAndMakeVisible (f);
+    style.onChange = [this] { styleLink.setValueAsCompleteGesture ((float) style.index()); };
+    addAndMakeVisible (style);
     liftOn.setTitle ("Raise quiet passages");
     liftOn.getProperties().set ("leaf", true);
     liftOn.setTooltip ("Switches the raising of quiet passages. It changes the latency: do it while stopped.");
@@ -474,6 +483,7 @@ LimiterEditor::LimiterEditor (LimiterProcessor& p)
     addChildComponent (release);
     release.onChange = [this] { releaseLink.setValueAsCompleteGesture ((float) release.index()); };
     releaseLink.sendInitialUpdate();
+    styleLink.sendInitialUpdate();
 
     sendLookAndFeelChange();   // the sliders made their figures before they had this look
     setResizable (true, true);
@@ -574,7 +584,20 @@ void LimiterEditor::refresh()
     if (raise.slider.isEnabled() != raising) { raise.slider.setEnabled (raising); raise.repaint(); }
     for (auto& l : lift) l.slider.setEnabled (raising);
     softness.slider.setEnabled (value ("clip") > 0.0f);
-    spared.slider.setEnabled (value ("midside") > 0.5f);
+    spared.slider.setEnabled (value ("midside") > 0.5f && value ("style") > 0.5f);
+}
+
+/** Each style has its own setting in the first row, and the release and the mid/side only act in the second. */
+void LimiterEditor::showStyle (int index)
+{
+    style.setIndex (index);
+    const bool bands = index == 1;
+    smoothness.setVisible (! bands);
+    selectivity.setVisible (bands);
+    for (auto* c : std::initializer_list<juce::Component*> { &releaseName, &release, &midSide }) c->setEnabled (bands);
+    releaseName.setAlpha (bands ? 1.0f : 0.45f);
+    release.repaint();
+    repaint();
 }
 
 void LimiterEditor::paint (juce::Graphics& g)
@@ -583,7 +606,7 @@ void LimiterEditor::paint (juce::Graphics& g)
     if (! processor.advanced) return;
     drawCard (g, cards[0], "1", "Raise quiet passages");
     drawCard (g, cards[1], "2", "Clip short peaks");
-    drawCard (g, cards[2], "3", "Limiter");
+    drawCard (g, cards[2], "3", style.index() == 1 ? "Limiter" : "Limiter, Selective style only");
 }
 
 void LimiterEditor::paintOverChildren (juce::Graphics& g)
@@ -644,7 +667,9 @@ void LimiterEditor::resized()
     controls.removeFromLeft (gap);
     raise.setBounds (controls.removeFromLeft (each));
     controls.removeFromLeft (gap);
+    smoothness.setBounds (controls);
     selectivity.setBounds (controls);
+    style.setBounds (controls.getX() - 2, controls.getY() - 5, juce::jmin (218, controls.getWidth() + 2), 26);
     liftOn.setBounds (raise.getRight() - 34, raise.getY() - 1, 34, 20);
     r.removeFromBottom (16);
     history.setBounds (r.removeFromBottom (kHistory).reduced (side, 0));

@@ -10,6 +10,8 @@ namespace limiter::offline
 struct Settings
 {
     double gain = 0.0, ceiling = -1.0, selectivity = 60.0, clip = 0.0, softness = 0.0, protect = 0.0, shortCrest = 1.0, longCrest = 3.5;
+    int style = 0;                                               // an Engine::Style: transparent, or selective, to which selectivity, returnStyle, midSide and protect belong
+    double smoothness = 50.0;                                    // transparent: 0 to 100 %, how far under the masking threshold of the music the limiter stays
     double range = 0.0, rangeFromQuiet = 1.0, rangeTime = 6.0;   // loudness range wanted (0: as it is), share taken by raising the quiet, seconds a move takes
     double lift = 0.0, liftBelow = -28.0, liftStrength = 50.0, liftFloor = -55.0, liftTime = 6.0;   // raising the quiet passages: dB at most (0: off), LUFS under which it starts, % of the distance, LUFS under which the gain is only held, seconds a move takes
     double loudness = 0.0;   // integrated loudness wanted, LUFS, all the files taken together (0: the gain is used as it is)

@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstring>
 #include <random>
+#include <string>
 
 using namespace limiter;
 using Stereo = std::array<std::vector<float>, 2>;
@@ -104,16 +105,114 @@ static double toneLevel (const std::vector<float>& x, double hz, double sr, int 
     return 4.0 * std::sqrt (re * re + im * im) / len;
 }
 
-int main()
+/** The transparent style: one gain, for as short a time as the music hides. */
+static void transparentStyle (float ceiling)
 {
-    const float ceiling = std::pow (10.0f, -1.0f / 20.0f);
+    std::printf ("\n-- transparent style\n");
+    const auto make = [ceiling] (Engine& e, double sr) { e.prepare (sr, 4096); e.setCeiling (ceiling); };
+    const auto loudnessOf = [] (const Stereo& s, double sr) { Loudness l; l.prepare (sr); l.process (s[0].data(), s[1].data(), (int) s[0].size()); return (double) l.integrated.load(); };
 
     for (double sr : { 44100.0, 48000.0, 96000.0, 192000.0 })
+    {
+        Engine e; make (e, sr);
+        const int lat = e.latency();
+        const double secs = sr > 100000 ? 3 : 6;
+        const auto calm = ensemble (sr, secs, 0.88f * ceiling);
+        const auto r = run (e, calm);
+        bool same = true;
+        for (int c = 0; c < 2; ++c)
+            for (size_t i = (size_t) lat; i < calm[0].size(); ++i) same &= std::memcmp (&r.out[c][i], &calm[c][i - (size_t) lat], 4) == 0;
+        check (same, "nothing above the ceiling: output is the input, bit for bit");
+        for (float over : { 3.0f, 9.0f })
+        {
+            e.reset();
+            const auto loud = ensemble (sr, secs, ceiling * std::pow (10.0f, over / 20.0f));
+            const auto t0 = std::chrono::steady_clock::now();
+            const auto q = run (e, loud);
+            const double cpu = std::chrono::duration<double> (std::chrono::steady_clock::now() - t0).count() / secs;
+            const double tp = std::max (truePeak (q.out[0]), truePeak (q.out[1]));
+            double lean = 0;   // between the channels
+            for (size_t i = 0; i < q.out[0].size(); ++i) lean = std::max (lean, std::abs ((double) q.out[0][i] * q.driven[1][i] - (double) q.out[1][i] * q.driven[0][i]));
+            std::printf ("      %.0f Hz, +%.0f dB: true peak %.3f dBTP, deepest %.2f dB, cpu %.1f%%\n", sr, over, dB (tp), dB (1 - q.wide), 100 * cpu);
+            check (dB (tp) <= -1.0 + 0.02, "true peak under the ceiling");
+            check (lean < 1.0e-5, "both channels get the same gain: the image does not move");
+        }
+    }
+
+    const double sr = 48000.0;
+    const int n = (int) sr * 4;
+    for (double hz : { 30.0, 40.0, 1000.0 })
+    {
+        Stereo tone;
+        for (int i = 0; i < n * 2; ++i) tone[0].push_back ((float) (1.4 * ceiling * std::sin (2 * kPi * hz * i / sr)));
+        tone[1] = tone[0];
+        Engine e; make (e, sr);
+        const auto r = run (e, tone);
+        const double third = dB (toneLevel (r.out[0], 3 * hz, sr, n, (int) sr * 2) / toneLevel (r.out[0], hz, sr, n, (int) sr * 2));
+        std::printf ("      a tone of %.0f Hz held 3 dB over: third harmonic at %.0f dB\n", hz, third);
+        check (third < -110, "a tone alone hides nothing: its gain does not move");
+    }
+    {
+        // An attack of a hundredth of a second over quiet music
+        Stereo music = ensemble (sr, 4, 0.2f);
+        const int at = (int) sr * 2, len = 480;
+        for (int i = 0; i < len; ++i)
+            for (auto& ch : music) ch[(size_t) (at + i)] += (float) (1.3 * std::exp (-i / 60.0) * std::sin (2 * kPi * 900 * i / sr));
+        Engine e; make (e, sr);
+        const auto r = run (e, music);
+        int first = 1 << 30, last = 0;
+        for (int i = 0; i < (int) r.out[0].size(); ++i) if (std::abs (r.out[0][(size_t) i] - r.driven[0][(size_t) i]) > 1.0e-7f) { first = std::min (first, i); last = i; }
+        std::printf ("      a lone attack: the gain moves for %.1f ms\n", 1000.0 * (last - first) / sr);
+        check (last > first && last - first < (int) (0.008 * sr), "a lone attack is brought down in less than 8 ms, and nothing else is touched");
+    }
+    {
+        const auto loud = ensemble (sr, 8, ceiling * std::pow (10.0f, 5.0f / 20.0f));
+        double lost[2], step[2];
+        const auto roughest = [&] (const Stereo& out, int late)   // largest change of what is removed, from one sample to the next
+        {
+            double most = 0, before = 0;
+            for (int i = late; i < (int) out[0].size(); ++i) { const double d = (double) loud[0][(size_t) (i - late)] - out[0][(size_t) i]; most = std::max (most, std::abs (d - before)); before = d; }
+            return most;
+        };
+        for (int style : { 0, 1 })
+        {
+            Engine e; make (e, sr); e.setStyle (style);
+            const auto q = run (e, loud);
+            lost[style] = loudnessOf (q.driven, sr) - loudnessOf (q.out, sr);
+            step[style] = roughest (q.out, e.latency());
+        }
+        std::printf ("      +5 dB: %.2f LU lost, %.2f in the selective style\n", lost[0], lost[1]);
+        check (lost[0] < 0.6 * lost[1], "it takes much less loudness away than the selective style");
+
+        Engine a, b; make (a, sr); make (b, sr);
+        const auto one = run (a, loud, 4096), two = run (b, loud, 37);
+        check (one.out == two.out, "the same output whatever the size of the blocks");
+
+        // From one style to the other and back while it plays
+        Engine e; make (e, sr);
+        Stereo moved = loud;
+        for (int i = 0, turn = 0; i < (int) moved[0].size(); i += 4096, ++turn)
+        {
+            e.setStyle (turn / 7 % 2);
+            e.process (moved[0].data() + i, moved[1].data() + i, std::min (4096, (int) moved[0].size() - i));
+        }
+        const double tp = std::max (truePeak (moved[0]), truePeak (moved[1]));
+        std::printf ("      style changed every 0.6 s: true peak %.3f dBTP\n", dB (tp));
+        const double jump = roughest (moved, e.latency());
+        std::printf ("      largest step of what is removed: %.3f, against %.3f and %.3f in one style\n", jump, step[0], step[1]);
+        check (dB (tp) <= -1.0 + 0.02, "and the ceiling still holds");
+        check (jump < 1.2 * std::max (step[0], step[1]), "without a jump");
+    }
+}
+
+static void selectiveRates (float ceiling, std::initializer_list<double> rates)
+{
+    for (double sr : rates)
     {
         std::printf ("\n-- %.0f Hz\n", sr);
         Engine e;
         e.prepare (sr, 4096);
-        e.setCeiling (ceiling);
+        e.setCeiling (ceiling); e.setStyle (Engine::selective);
         e.setSelectivity (0.6f);
         const int lat = e.latency();
         std::printf ("      latency %d samples, %.1f ms\n", lat, 1000.0 * lat / sr);
@@ -145,6 +244,19 @@ int main()
             }
     }
 
+}
+
+/** No argument: everything. With one, a part only, to run them side by side. */
+int main (int argc, char** argv)
+{
+    const float ceiling = std::pow (10.0f, -1.0f / 20.0f);
+    const std::string part = argc > 1 ? argv[1] : "";
+    const auto end = [] { std::printf ("\n%s\n", failures ? "FAILED" : "All good"); return failures ? 1 : 0; };
+    if (part.empty() || part == "transparent") transparentStyle (ceiling);
+    if (part.empty() || part == "low-rates") selectiveRates (ceiling, { 44100.0, 48000.0 });
+    if (part.empty() || part == "high-rates") selectiveRates (ceiling, { 96000.0, 192000.0 });
+    if (! part.empty() && part != "rest") return end();
+
     const double sr = 48000.0;
     const int n = (int) sr * 4;
     {
@@ -158,7 +270,7 @@ int main()
         double drop[2][2];
         for (int s = 0; s < 2; ++s)
         {
-            Engine e; e.prepare (sr, 4096); e.setCeiling (ceiling); e.setSelectivity ((float) s);
+            Engine e; e.prepare (sr, 4096); e.setCeiling (ceiling); e.setStyle (Engine::selective); e.setSelectivity ((float) s);
             auto r = run (e, two);
             drop[s][0] = dB (toneLevel (r.out[0], 80, sr, n / 2, (int) sr) / 0.95);
             drop[s][1] = dB (toneLevel (r.out[0], 3000, sr, n / 2, (int) sr) / 0.15);
@@ -174,7 +286,7 @@ int main()
             Stereo low;
             for (int i = 0; i < n * 2; ++i) low[0].push_back ((float) (1.4 * ceiling * std::sin (2 * kPi * 40 * i / sr)));
             low[1] = low[0];
-            Engine e; e.prepare (sr, 4096); e.setCeiling (ceiling); e.setSelectivity (sel);
+            Engine e; e.prepare (sr, 4096); e.setCeiling (ceiling); e.setStyle (Engine::selective); e.setSelectivity (sel);
             auto r = run (e, low);
             const double third = dB (toneLevel (r.out[0], 120, sr, n, (int) sr) / toneLevel (r.out[0], 40, sr, n, (int) sr));
             std::printf ("      selectivity %.1f: third harmonic of 40 Hz at %.0f dB\n", sel, third);
@@ -185,19 +297,19 @@ int main()
         std::printf ("\n-- stereo, blocks, bad input\n");
         auto loud = ensemble (sr, 4, 1.4f);
         for (size_t i = 0; i < loud[0].size(); ++i) loud[1][i] = 0.25f * loud[0][i];
-        Engine a; a.prepare (sr, 4096); a.setCeiling (ceiling);
+        Engine a; a.prepare (sr, 4096); a.setCeiling (ceiling); a.setStyle (Engine::selective);
         auto r = run (a, loud, 512);
         double worst = 0;
         for (size_t i = 0; i < r.out[0].size(); ++i) worst = std::max (worst, (double) std::abs (0.25f * r.out[0][i] - r.out[1][i]));
         check (worst < 1.0e-5, "the image does not move: a panned source keeps its left/right ratio");
 
-        Engine b; b.prepare (sr, 4096); b.setCeiling (ceiling);
+        Engine b; b.prepare (sr, 4096); b.setCeiling (ceiling); b.setStyle (Engine::selective);
         auto q = run (b, loud, 37);
         check (std::memcmp (q.out[0].data(), r.out[0].data(), q.out[0].size() * 4) == 0, "same result whatever the host's block size");
 
         auto bad = loud;
         bad[0][5000] = NAN; bad[1][6000] = INFINITY;
-        Engine c; c.prepare (sr, 4096); c.setCeiling (ceiling);
+        Engine c; c.prepare (sr, 4096); c.setCeiling (ceiling); c.setStyle (Engine::selective);
         auto z = run (c, bad);
         bool fine = true;
         for (auto& ch : z.out) for (float v : ch) fine &= std::isfinite (v) && std::abs (v) <= ceiling;
@@ -206,7 +318,7 @@ int main()
         // back to untouched after a peak
         Stereo one = ensemble (sr, 25, 0.5f);
         for (int k = 0; k < 200; ++k) { one[0][(size_t) (48000 + k)] += 1.5f; }
-        Engine d; d.prepare (sr, 4096); d.setCeiling (ceiling);
+        Engine d; d.prepare (sr, 4096); d.setCeiling (ceiling); d.setStyle (Engine::selective);
         auto y = run (d, one);
         bool back = true;
         const size_t from = (size_t) (sr * 20);
@@ -227,7 +339,7 @@ int main()
                 ch[(size_t) i] = (float) s;
             }
         }
-        Engine f; f.prepare (sr, 4096); f.setCeiling (ceiling);
+        Engine f; f.prepare (sr, 4096); f.setCeiling (ceiling); f.setStyle (Engine::selective);
         auto w = run (f, noise);
         const double tp = dB (std::max (truePeak (w.out[0]), truePeak (w.out[1])));
         std::printf ("      noise up to 20 kHz: %.3f dBTP\n", tp);
@@ -237,7 +349,7 @@ int main()
         std::printf ("\n-- clipper\n");
         const float keep3 = std::pow (10.0f, -3.0f / 20.0f);
         {
-            Engine e; e.prepare (sr, 4096); e.setCeiling (ceiling); e.setClip (keep3);
+            Engine e; e.prepare (sr, 4096); e.setCeiling (ceiling); e.setStyle (Engine::selective); e.setClip (keep3);
             auto calm = ensemble (sr, 4, 0.88f * ceiling);
             auto r = run (e, calm);
             bool same = true;
@@ -264,7 +376,7 @@ int main()
             float depth = 0;
             for (int on = 0; on < 2; ++on)
             {
-                Engine e; e.prepare (sr, 4096); e.setCeiling (ceiling); e.setSelectivity (0.6f); e.setClip (on ? keep3 : 1.0f);
+                Engine e; e.prepare (sr, 4096); e.setCeiling (ceiling); e.setStyle (Engine::selective); e.setSelectivity (0.6f); e.setClip (on ? keep3 : 1.0f);
                 auto q = run (e, loud);
                 depth = e.takeClipReduction();
                 float most = 0; for (float b : q.band) most = std::max (most, b);
@@ -291,7 +403,7 @@ int main()
             }
             for (auto& v : one[0]) v *= (float) (ceiling * std::pow (10.0, 1.0 / 20.0) / top);
             one[1] = one[0];
-            Engine e; e.prepare (sr, 4096); e.setCeiling (ceiling); e.setClip (keep3);
+            Engine e; e.prepare (sr, 4096); e.setCeiling (ceiling); e.setStyle (Engine::selective); e.setClip (keep3);
             auto q = run (e, one);
             float most = 0; for (float b : q.band) most = std::max (most, b);
             const double left = dB (1 - most) + dB (1 - q.wide);
@@ -304,7 +416,7 @@ int main()
             for (int i = 0; i < n; ++i)
                 held[0].push_back ((float) (ceiling * std::pow (10.0, 3.0 / 20.0) * (0.8 * std::sin (2 * kPi * 80 * i / sr) + 0.2 * std::sin (2 * kPi * 3000 * i / sr))));
             held[1] = held[0];
-            Engine e; e.prepare (sr, 4096); e.setCeiling (ceiling); e.setClip (keep3);
+            Engine e; e.prepare (sr, 4096); e.setCeiling (ceiling); e.setStyle (Engine::selective); e.setClip (keep3);
             auto q = run (e, held);
             const float clipped = e.takeClipReduction();
             const double tp = dB (truePeak (q.out[0]));
@@ -325,7 +437,7 @@ int main()
         double back[3];
         for (int style = 0; style < 3; ++style)
         {
-            Engine e; e.prepare (sr, 4096); e.setCeiling (ceiling); e.setSelectivity (0.6f); e.setReturn (style);
+            Engine e; e.prepare (sr, 4096); e.setCeiling (ceiling); e.setStyle (Engine::selective); e.setSelectivity (0.6f); e.setReturn (style);
             auto q = run (e, quietMusic);
             const int lat = e.latency();
             int last = at, first = at;
@@ -348,7 +460,7 @@ int main()
             std::vector<float> l ((size_t) len);
             for (int i = 0; i < len; ++i) { double v = 0; for (double f : hz) v += std::sin (2 * kPi * f * i / sr); l[(size_t) i] = (float) (ceiling * std::pow (10.0, 0.15) / (double) hz.size() * v); }
             auto r = l;
-            Engine e; e.prepare (sr, 4096); e.setCeiling (ceiling); e.setSelectivity (0.6f); e.setReturn (style);
+            Engine e; e.prepare (sr, 4096); e.setCeiling (ceiling); e.setStyle (Engine::selective); e.setSelectivity (0.6f); e.setReturn (style);
             for (int i = 0; i < len; i += 4096) e.process (l.data() + i, r.data() + i, std::min (4096, len - i));
             std::vector<double> x (l.end() - last, l.end());
             double all = 0, rest = 0;
@@ -381,7 +493,7 @@ int main()
         double sideDrop[2], midDrop[2];
         for (int ms = 0; ms < 2; ++ms)
         {
-            Engine e; e.prepare (sr, 4096); e.setCeiling (ceiling); e.setSelectivity (1.0f); e.setMidSide (ms == 1);
+            Engine e; e.prepare (sr, 4096); e.setCeiling (ceiling); e.setStyle (Engine::selective); e.setSelectivity (1.0f); e.setMidSide (ms == 1);
             auto r = run (e, wide);
             std::vector<float> m, s;
             for (size_t i = 0; i < r.out[0].size(); ++i) { m.push_back (0.5f * (r.out[0][i] + r.out[1][i])); s.push_back (0.5f * (r.out[0][i] - r.out[1][i])); }
@@ -395,17 +507,17 @@ int main()
         check (midDrop[1] < -1.0 && sideDrop[1] > 0.25 * midDrop[1], "in mid/side, a peak made by the centre leaves the sides nearly alone");
 
         auto loud = ensemble (sr, 4, 1.6f);
-        Engine a; a.prepare (sr, 4096); a.setCeiling (ceiling); a.setMidSide (true); a.setClip (0.8f);
+        Engine a; a.prepare (sr, 4096); a.setCeiling (ceiling); a.setStyle (Engine::selective); a.setMidSide (true); a.setClip (0.8f);
         auto r = run (a, loud, 512);
         check (dB (std::max (truePeak (r.out[0]), truePeak (r.out[1]))) <= -1.0 + 0.02, "true peak under the ceiling on a wide mix, clipper on");
-        Engine b; b.prepare (sr, 4096); b.setCeiling (ceiling); b.setMidSide (true); b.setClip (0.8f);
+        Engine b; b.prepare (sr, 4096); b.setCeiling (ceiling); b.setStyle (Engine::selective); b.setMidSide (true); b.setClip (0.8f);
         auto q = run (b, loud, 37);
         check (std::memcmp (q.out[0].data(), r.out[0].data(), q.out[0].size() * 4) == 0
                && std::memcmp (q.out[1].data(), r.out[1].data(), q.out[1].size() * 4) == 0, "same result whatever the host's block size");
 
         for (float bias : { -1.0f, 1.0f })
         {
-            Engine p; p.prepare (sr, 4096); p.setCeiling (ceiling); p.setMidSide (true); p.setMidSideBias (bias); p.setSelectivity (1.0f);
+            Engine p; p.prepare (sr, 4096); p.setCeiling (ceiling); p.setStyle (Engine::selective); p.setMidSide (true); p.setMidSideBias (bias); p.setSelectivity (1.0f);
             float mid = 0, side = 0;
             const int len = (int) loud[0].size();
             Stereo out = loud;
@@ -422,7 +534,7 @@ int main()
 
         auto left = loud;
         std::fill (left[1].begin(), left[1].end(), 0.0f);
-        Engine c; c.prepare (sr, 4096); c.setCeiling (ceiling); c.setMidSide (true); c.setSelectivity (1.0f);
+        Engine c; c.prepare (sr, 4096); c.setCeiling (ceiling); c.setStyle (Engine::selective); c.setMidSide (true); c.setSelectivity (1.0f);
         auto z = run (c, left);
         float stray = 0, most = 0;
         for (float v : z.out[1]) stray = std::max (stray, std::abs (v));
@@ -468,6 +580,5 @@ int main()
         m.process (silence.data(), silence.data(), silence.data(), silence.data(), (int) silence.size());
         check (std::abs (dB (m.ratio.load()) + 2.0) < 0.05, "and keeps its reading through a silence");
     }
-    std::printf ("\n%s\n", failures ? "FAILED" : "All good");
-    return failures ? 1 : 0;
+    return end();
 }
