@@ -1,6 +1,6 @@
 #pragma once
 #include "Clipper.h"
-#include "Dips.h"
+#include "Pulses.h"
 #include "Fft.h"
 #include "GainSmoother.h"
 #include "Ring.h"
@@ -13,14 +13,15 @@
 
 namespace limiter
 {
-/** Stereo mastering limiter, in one of two styles after an optional clipper, which
-    takes the top of each crest, by a set depth at most.
+/** Stereo mastering limiter, in one of two styles.
 
-    Transparent: one gain for the whole signal, lowered around each peak for the
-    shortest time the music hides (see Dips). The balance between the frequencies and
-    between the channels never moves.
+    Transparent: each peak is taken down by a short pulse whose spectrum the music hides,
+    and the level of the music does not move. When the music does not hide enough, a slow
+    reduction of the whole signal takes a part of the work (see Pulses). A clip depth lets
+    the pulses take that much of each peak closer to what can be heard.
 
-    Selective: lowers only the bands that make a peak.
+    Selective: lowers only the bands that make a peak, after an optional clipper, which
+    takes the top of the highest crests, by a set depth at most (see Clipper).
     1. A linear-phase bank splits the signal into bands whose sum is the signal.
     2. At each sample whose true peak passes the ceiling, the value of every band
        at that instant is its share of the peak. The reduction goes to the bands
@@ -52,15 +53,15 @@ public:
     void setCeiling (float linear) noexcept     { ceiling = linear; }
     void setStyle (int wanted) noexcept         { style = wanted; }
     /** Transparent: how far what the limiter adds stays under the masking threshold of the
-        music. 0 = right under it, the shortest gestures; 1 = 12 dB under it, the smoothest. */
+        music. 0 = 3 dB under it, the level moves the least; 1 = 15 dB under it, the purest. */
     void setSmoothness (float amount) noexcept  { smoothness = amount; }
     /** Selective, like all that follows but the clipper: 0 = a wideband limiter, 1 = the bands that make the peak take all they can. */
     void setSelectivity (float amount) noexcept { selectivity = amount; }
     /** What the clipper leaves of a crest at most: 1 = off, 0.5 = up to 6 dB clipped. */
     void setClip (float keep) noexcept          { clipTarget = keep; }
-    /** 0 = a hard clip, 1 = a curve as deep under the clip level as the crest is over it. */
+    /** Selective. 0 = a hard clip, 1 = a curve as deep under the clip level as the crest is over it. */
     void setClipSoftness (float amount) noexcept { clipSoftness = amount; }
-    /** Seconds over the ceiling, around a crest, up to which the clipper works at
+    /** Selective. Seconds over the ceiling, around a crest, up to which the clipper works at
         full depth, and from which it leaves the crest to the limiter. */
     void setClipTimes (float fullUpTo, float noneFrom) noexcept { clipShort = fullUpTo; clipLong = noneFrom; }
     /** Off: a band loses the same on both channels. On: its middle and its sides
@@ -79,17 +80,18 @@ public:
     float bandCentre (int band) const noexcept { return (float) centres[(size_t) band]; }
 
     /** The display readings are taken before the samples they concern come out:
-        by how many samples, for each stage. */
+        by how many samples, for each stage of the style in use. */
     struct Leads { int clip, bands, wide; };
     Leads meterLeads() const noexcept
     {
-        return { totalLatency - (clipper.delay() - Clipper::kReach), totalLatency - clipper.delay() - bankDelay - look, 0 };
+        return { style.load (std::memory_order_relaxed) == selective ? totalLatency - (clipper.delay() - Clipper::kReach) : 0, totalLatency - clipper.delay() - bankDelay - look, 0 };
     }
 
-    // Largest reductions (0..1) since the last call. For the display.
+    // Largest reductions (0..1) since the last call. For the display. In the transparent
+    // style the clip is what the pulses take off the peaks, the wideband what the whole signal loses.
     float takeBandReduction (int band) noexcept { return bandMeter[(size_t) band].exchange (0.0f, std::memory_order_relaxed); }
     float takeSideReduction (int band) noexcept { return bandMeter[(size_t) (kBands + band)].exchange (0.0f, std::memory_order_relaxed); }
-    float takeClipReduction() noexcept          { return clipper.takeReduction(); }
+    float takeClipReduction() noexcept          { return std::max (clipper.takeReduction(), peakMeter.exchange (0.0f, std::memory_order_relaxed)); }
     float takeWideReduction() noexcept          { return wideMeter.exchange (0.0f, std::memory_order_relaxed); }
 
 private:
@@ -126,9 +128,9 @@ private:
     int restAge = 0;                 // samples since a band was last lowered
     int restSpan = 0;                // after which the smoothers hold nothing
 
-    Dips dips;
+    Pulses pulses;
     Ring theirs;                     // 1 where the sample came in under the selective style: its peaks are for the bands
-    std::vector<float> dipTrail;     // what the dips took, on its way through the last stage. For the display
+    std::vector<float> peakTrail, levelTrail;   // what the peaks lost to the pulses, and the whole signal to the slow reduction, on their way through the last stage. For the display
     std::array<ReleaseState, kParts> release;
     std::array<GainSmoother, kParts> smoother;
     std::array<float, kParts> reduction {};
@@ -150,6 +152,6 @@ private:
     std::atomic<int> returnStyle { ReleaseState::shortened };
     std::vector<float> outOriginal[2], outDriven[2];
     std::array<std::atomic<float>, kParts> bandMeter {};
-    std::atomic<float> wideMeter { 0.0f };
+    std::atomic<float> wideMeter { 0.0f }, peakMeter { 0.0f };
 };
 }

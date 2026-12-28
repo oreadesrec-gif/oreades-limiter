@@ -1,6 +1,6 @@
 # Oreades Limiter
 
-Limiteur de mastering VST3 qui choisit, pour chaque crête, le geste le plus court que la musique cache. Version 0.17. Le plugin et l'outil de rendu sont en anglais ; les réglages ci-dessous portent leurs noms à l'écran.
+Limiteur de mastering VST3 qui rabote chaque crête sous ce que la musique cache, sans toucher au niveau. Version 0.18. Le plugin et l'outil de rendu sont en anglais ; les réglages ci-dessous portent leurs noms à l'écran.
 
 ## Installer
 
@@ -25,7 +25,7 @@ La commande installe ou remplace le plugin et l'application par la dernière com
 
 La fenêtre est un paysage : la musique y forme une chaîne de montagnes, les graves à gauche, les aigus à droite, l'instant présent devant et les secondes passées au loin. En orange, ce que le limiteur retire de chaque crête ; cette hauteur est agrandie pour rester lisible, l'étiquette donne la valeur exacte et la fréquence.
 
-La bande sous le paysage garde la dernière minute. Du haut : ce que le limiteur a pris (en orange par les bandes, en jaune sur tout le signal, en violet par l'écrêteur). Du bas : les crêtes de sortie. La ligne verte est la remontée des passages faibles. En survolant la bande, on lit les valeurs de cet instant.
+La bande sous le paysage garde la dernière minute. Du haut : ce qui a été pris (en violet sur les crêtes, en jaune sur tout le signal, en orange par les bandes). Du bas : les crêtes de sortie. La ligne verte est la remontée des passages faibles. En survolant la bande, on lit les valeurs de cet instant.
 
 Trois réglages sont au sol : **Gain**, **Raise quiet passages** et celui du style choisi, **Smoothness** ou **Selectivity**. Le plafond, **Ceiling**, se tire à la souris sur les crêtes de sortie, à droite ; un double-clic permet de le taper. Le reste est dans **Advanced**, en trois groupes dans l'ordre du signal : la remontée, l'écrêtage, le limiteur.
 
@@ -36,12 +36,12 @@ Le soleil ou la lune, en haut à droite, passe de la lumière du matin à celle 
 | | |
 |---|---|
 | **Gain** | Pousse le signal vers le plafond, de 0 à 18 dB |
-| **Clip** | Écrêtage. Rabote le sommet des crêtes courtes avant le limiteur, de 0 à 6 dB au plus par crête et jamais sous le plafond. Le limiteur prend le reste, et toutes les crêtes qui durent. À 0 dB, rien n'est écrêté |
-| **Softness** | Douceur de l'écrêtage. 0 % : écrêtage dur. Plus haut, l'angle devient une courbe qui commence sous le niveau d'écrêtage, d'autant plus bas que la crête dépasse. La crête finit à la même hauteur, avec moins d'harmoniques aiguës |
+| **Clip** | Écrêtage, de 0 à 6 dB. Dans le style Transparent : ce qui peut être raboté sur chaque crête au lieu d'être baissé, tant que la musique le masque ; le niveau bouge moins. Dans le style Selective : rabote les crêtes courtes les plus hautes avant le limiteur, de cette profondeur au plus et jamais sous le plafond |
+| **Softness** | Douceur de l'écrêtage, dans le style Selective. 0 % : écrêtage dur. Plus haut, l'angle devient une courbe qui commence sous le niveau d'écrêtage, d'autant plus bas que la crête dépasse. La crête finit à la même hauteur, avec moins d'harmoniques aiguës |
 | **Ceiling** | Plafond. Crête vraie maximale, de -6 à 0 dBTP |
 | **Release** | Retour du gain. **Short** (par défaut) : après une crête brève et isolée, le gain remonte en quelques millisecondes. **Fitted** : la réduction s'arrête avec la crête, le gain remonte comme il est descendu. **Steady** : le gain est tenu aussi longtemps que le son est tenu, pour ne pas respirer avec les battements d'un accord (orgue, cordes, chœur). C'est le plus stable et le moins fort |
-| **Transparent / Selective** | Le style. **Transparent** (par défaut) : un seul gain pour tout le signal, baissé autour de chaque crête le moins longtemps possible. L'équilibre entre les fréquences et entre les canaux ne bouge pas. **Selective** : seules les bandes qui font la crête baissent ; le reste garde son niveau, et l'équilibre entre les fréquences bouge avec les crêtes. **Selectivity**, **Release** et **Mid/Side** n'agissent que dans ce style |
-| **Smoothness** | Dans le style Transparent, distance entre ce que le limiteur ajoute et ce que l'oreille pourrait entendre derrière la musique. 0 % : juste dessous, les gestes les plus courts, le plus fort. 100 % : 12 dB plus bas, plus lent et plus lisse |
+| **Transparent / Selective** | Le style. **Transparent** (par défaut) : chaque crête est rabotée par une impulsion courte, sculptée pour se cacher sous la musique, et le niveau ne bouge presque pas. Là où la musique cache trop peu, un gain lent prend une part du travail. **Selective** : seules les bandes qui font la crête baissent ; le reste garde son niveau, et l'équilibre entre les fréquences bouge avec les crêtes. **Selectivity**, **Release** et **Mid/Side** n'agissent que dans ce style |
+| **Smoothness** | Dans le style Transparent, distance entre ce que le limiteur ajoute et ce que l'oreille pourrait entendre derrière la musique. 0 % : 3 dB dessous, le niveau bouge le moins. 100 % : 15 dB dessous, et le gain lent fait une plus grande part du travail |
 | **Selectivity** | Sélectivité. 0 % : limiteur large bande. 100 % : les bandes qui font la crête prennent toute la réduction possible, 6 dB au plus par bande |
 | **Mid/Side** | Le centre (mid) et les côtés (side) de chaque bande perdent chacun leur part de la crête, au lieu de baisser ensemble. Sans effet à 0 % de sélectivité |
 | **Curseur à côté de Mid/Side** | Épargne le centre ou les côtés. À « Side 100% », les bandes ne touchent plus aux côtés : le centre prend la réduction, et l'étage large bande ce que le centre ne peut pas prendre |
@@ -62,17 +62,22 @@ Avec 3 secondes d'avance, le gain descend en 2 secondes environ, et remonte de 1
 
 ## Fonctionnement
 
-0. Écrêtage, s'il est réglé au-dessus de 0 dB. Le niveau d'écrêtage suit la hauteur de chaque crête : une crête à 5 dB au-dessus du plafond avec 2 dB d'écrêtage perd 2 dB ici et 3 dB dans le limiteur ; une crête à 1 dB au-dessus est écrêtée entièrement. Seules les crêtes courtes sont écrêtées : pleine profondeur si le signal repasse le plafond pendant 1 ms au plus autour de la crête (les trous de moins de 1 ms comptent comme du dépassement), plus rien à partir de 3,5 ms.
-
 ### Style Transparent
 
-1. Pour chaque crête vraie au-dessus du plafond, sept façons de la baisser sont prêtes : un creux de gain de 0,5, 1 ou 2 ms ; ce creux de 2 ms posé sur 25, 50 ou 75 % d'une réduction lente ; la réduction lente seule. Chacune tient le plafond, et le mélange de deux aussi.
-2. Toutes les 10 ms environ, le limiteur calcule le bruit que chacune ajouterait, bande par bande, et le compare à ce que la musique masque à cet instant. Il prend la plus courte qui reste dessous, avec la marge donnée par **Smoothness**. Une attaque de percussion se contente d'un creux d'une milliseconde ; une note grave tenue seule ne cache rien, et son gain ne bouge pas.
-3. Le même gain vaut pour toutes les fréquences et les deux canaux : ni le timbre ni l'image ne changent.
-4. L'étage en crête vraie décrit plus bas prend le reste, quelques centièmes de décibel.
+1. À chaque instant, le limiteur calcule ce que la musique masque, bande par bande, et en tire la forme d'une impulsion de 10 ms : forte là où l'oreille est occupée, presque nulle là où on l'entendrait.
+2. Chaque crête vraie au-dessus du plafond perd une impulsion de cette forme. Leurs hauteurs sont cherchées ensemble, crête par crête et en plusieurs passes, pour que la somme touche juste le plafond. L'idée vient de l'écrêtage perceptif de Defraene et al.
+3. Cinq façons sont calculées côte à côte : les impulsions seules ; les impulsions après 25, 50 ou 75 % d'une réduction lente ; la réduction lente seule. Chacune tient le plafond, et le mélange de deux aussi.
+4. Toutes les 10 ms environ, ce que chacune ajoute est comparé à ce que la musique masque. La première qui reste dessous, avec la marge donnée par **Smoothness**, est prise. Une note tenue seule ne cache rien : elle reçoit la réduction lente seule, et reste pure.
+5. **Clip** accepte une marge plus courte, 3 dB sous le seuil, tant que les impulsions ne prennent pas plus que la profondeur demandée sur chaque crête. Il n'a donc plus d'effet quand **Smoothness** est à 0 %.
+6. L'étage en crête vraie décrit plus bas prend le reste, quelques centièmes de décibel.
+
+La réduction lente est la même pour les deux canaux. Les impulsions sont propres à chacun, et durent trop peu pour déplacer l'image.
+
+Dans la fenêtre, **Peaks** est ce que les crêtes perdent, **Level** ce que perd tout le signal.
 
 ### Style Selective
 
+0. Écrêtage, s'il est réglé au-dessus de 0 dB. La profondeur se compte depuis la crête la plus haute des dernières secondes, pas depuis chacune : avec 2 dB et une crête à 5 dB au-dessus du plafond, tout ce qui passe 3 dB est écrêté, et les crêtes plus basses restent entières. Seules les crêtes courtes sont écrêtées : pleine profondeur si le signal repasse le plafond pendant 1 ms au plus autour de la crête (les trous de moins de 1 ms comptent comme du dépassement), plus rien à partir de 3,5 ms.
 1. Un banc de 22 filtres à phase linéaire (2 ERB de large) découpe le signal en bandes dont la somme redonne le signal.
 2. Quand une crête vraie passe le plafond, la valeur de chaque bande à cet instant est sa part de la crête. La réduction est répartie selon ces parts, aux moindres carrés.
 3. Sortie = entrée retardée - somme (réduction x bande). Sans réduction, la sortie est l'entrée au bit près (gain à 0 dB).
@@ -98,14 +103,22 @@ Quatre extraits de 25 secondes (*Egmont*, *Le Roi de la montagne*, une variation
 
 | | Selective, +3 LU | Transparent, +3 LU | Selective, +4,5 LU | Transparent, +4,5 LU |
 |---|---|---|---|---|
-| Gain nécessaire | 5,6 dB | 3,2 dB | 11,1 dB | 5,7 dB |
-| Changement de timbre | 0,60 dB | 0,08 dB | 0,87 dB | 0,20 dB |
-| Variation du niveau | 0,84 dB | 0,32 dB | 1,53 dB | 0,97 dB |
-| Écart perçu selon Zimtohrli (x 1000) | 0,31 | 0,05 | 1,00 | 0,40 |
+| Gain nécessaire | 5,6 dB | 3,1 dB | 11,1 dB | 5,0 dB |
+| Changement de timbre | 0,60 dB | 0,09 dB | 0,87 dB | 0,22 dB |
+| Variation du niveau | 0,84 dB | 0,12 dB | 1,53 dB | 0,51 dB |
+| Écart perçu selon Zimtohrli (x 1000) | 0,31 | 0,02 | 1,00 | 0,10 |
+
+Le style Transparent de la 0.17 baissait le gain autour de chaque crête, et son écrêteur rabotait chacune. Mêmes extraits, avec et sans 3 dB d'écrêtage. Le bruit ajouté est donné par rapport à ce que la musique masque, dans le centième le plus exposé du temps ; au-dessus de 0 dB, il s'entend :
+
+| +4,5 LU | 0.17 | 0.18 | 0.17, clip 3 dB | 0.18, clip 3 dB |
+|---|---|---|---|---|
+| Bruit ajouté | -6 dB | -10 dB | +6 dB | -9 dB |
+| Variation du niveau | 0,97 dB | 0,51 dB | 0,87 dB | 0,43 dB |
+| Écart perçu selon Zimtohrli (x 1000) | 0,40 | 0,10 | 0,62 | 0,09 |
 
 Zimtohrli est un modèle d'audition publié par Google. Ce sont des modèles et des mesures, pas une écoute, et aucun autre limiteur du commerce n'a été mesuré.
 
-Un son tenu de 30, 40 ou 1000 Hz, 3 dB au-dessus du plafond : harmoniques sous -150 dB. Une attaque isolée : le gain bouge pendant 1,2 ms. Charge : 1 à 2,5 % d'un cœur à 48 kHz, 2 à 5 % à 192 kHz.
+Un son tenu de 30, 40, 220 ou 1000 Hz, 3 dB au-dessus du plafond, sans écrêtage : harmoniques sous -150 dB. Une attaque isolée : le signal change pendant 11 ms. Charge : 1 à 10 % d'un cœur à 48 kHz, 4 à 13 % à 192 kHz.
 
 Les mesures qui suivent sont celles du style Selective et de l'écrêteur.
 
@@ -233,7 +246,7 @@ Plusieurs fichiers forment un album, dans l'ordre de leurs noms. Tous reçoivent
     oreades-render file.wav --gain 4 --ceiling -1 --smoothness 50
     oreades-render file.wav --gain 4 --ceiling -1 --selectivity 60 --clip 2 --softness 50 --mid-side --protect 60
 
-`--style transparent` (par défaut) ou `selective` choisit le style ; `--selectivity`, `--release`, `--mid-side` et `--protect` choisissent Selective d'eux-mêmes. `--release steady`, `short` ou `fitted` choisit le retour. `--short-peak 1 --long-peak 3.5` change les deux durées de l'écrêteur, en millisecondes, pour les essayer à l'oreille.
+`--style transparent` (par défaut) ou `selective` choisit le style ; `--selectivity`, `--release`, `--mid-side` et `--protect` choisissent Selective d'eux-mêmes. `--release steady`, `short` ou `fitted` choisit le retour. `--short-peak 1 --long-peak 3.5` change les deux durées de l'écrêteur du style Selective, en millisecondes, pour les essayer à l'oreille.
 
 Écrit `file.master.wav` et `file.delta.wav` à côté du fichier (master + delta = le fichier avec son gain), et affiche la crête vraie et la sonie avant et après, la sonie prise par le limiteur, la part d'échantillons modifiés, le niveau de ce qui est retiré et la réduction la plus forte. Fichiers mono ou stéréo, 16, 24 ou 32 bits, RF64 compris. Sortie en 32 bits flottant, ou avec dither en `--bits 24` ou `--bits 16`. `--folder` choisit le dossier. Un rendu précédent n'est pas écrasé, sauf avec `--overwrite`. Sans réglage, la commande affiche la liste complète.
 
@@ -270,6 +283,6 @@ Plusieurs fichiers reçoivent le même gain. `--loudness` cherche celui qui donn
     cmake --build build --config Release --parallel
     ctest --test-dir build -C Release --output-on-failure
 
-`src/Engine.*`, `Dips`, `Clipper`, `Fft`, `GainSmoother`, `Ring`, `TruePeak`, `Loudness`, `Rider` et `tools/render.cpp` ne dépendent pas de JUCE. `plugin_test image.png` écrit une image de la fenêtre.
+`src/Engine.*`, `Pulses`, `Masking`, `Clipper`, `Fft`, `GainSmoother`, `Ring`, `TruePeak`, `Loudness`, `Rider` et `tools/render.cpp` ne dépendent pas de JUCE. `plugin_test image.png` écrit une image de la fenêtre.
 
 JUCE 8 est sous licence AGPLv3 ou commerciale. Police Figtree : SIL Open Font License, voir `assets/Figtree-LICENSE.txt`.

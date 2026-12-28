@@ -105,7 +105,24 @@ static double toneLevel (const std::vector<float>& x, double hz, double sr, int 
     return 4.0 * std::sqrt (re * re + im * im) / len;
 }
 
-/** The transparent style: one gain, for as short a time as the music hides. */
+/** What is heard of the limiter behind the music, worst of all instants, in dB over the masking threshold. */
+static double heard (const Stereo& driven, const Stereo& out, double sr)
+{
+    const int size = 2048, hop = 512, n = (int) out[0].size();
+    Masking m; m.prepare (sr, size, hop);
+    Masking::Frame f; m.prepare (f);
+    std::vector<float> l ((size_t) size), r = l;
+    double worst = -200;
+    for (int at = 0; at + size <= n; at += hop)
+    {
+        m.listen (driven[0].data() + at, driven[1].data() + at, f);
+        for (int i = 0; i < size; ++i) { l[(size_t) i] = driven[0][(size_t) (at + i)] - out[0][(size_t) (at + i)]; r[(size_t) i] = driven[1][(size_t) (at + i)] - out[1][(size_t) (at + i)]; }
+        worst = std::max (worst, (double) m.audible (l.data(), r.data(), f));
+    }
+    return worst;
+}
+
+/** The transparent style: peaks taken down by pulses that the music hides. */
 static void transparentStyle (float ceiling)
 {
     std::printf ("\n-- transparent style\n");
@@ -131,17 +148,15 @@ static void transparentStyle (float ceiling)
             const auto q = run (e, loud);
             const double cpu = std::chrono::duration<double> (std::chrono::steady_clock::now() - t0).count() / secs;
             const double tp = std::max (truePeak (q.out[0]), truePeak (q.out[1]));
-            double lean = 0;   // between the channels
-            for (size_t i = 0; i < q.out[0].size(); ++i) lean = std::max (lean, std::abs ((double) q.out[0][i] * q.driven[1][i] - (double) q.out[1][i] * q.driven[0][i]));
-            std::printf ("      %.0f Hz, +%.0f dB: true peak %.3f dBTP, deepest %.2f dB, cpu %.1f%%\n", sr, over, dB (tp), dB (1 - q.wide), 100 * cpu);
+            std::printf ("      %.0f Hz, +%.0f dB: true peak %.3f dBTP, the level %.2f dB at most, cpu %.1f%%\n", sr, over, dB (tp), dB (1 - q.wide), 100 * cpu);
             check (dB (tp) <= -1.0 + 0.02, "true peak under the ceiling");
-            check (lean < 1.0e-5, "both channels get the same gain: the image does not move");
+            if (over < 4) check (dB (1 - q.wide) > -1.0, "peaks 3 dB over are taken down with the level almost still");
         }
     }
 
     const double sr = 48000.0;
     const int n = (int) sr * 4;
-    for (double hz : { 30.0, 40.0, 1000.0 })
+    for (double hz : { 30.0, 40.0, 220.0, 1000.0 })
     {
         Stereo tone;
         for (int i = 0; i < n * 2; ++i) tone[0].push_back ((float) (1.4 * ceiling * std::sin (2 * kPi * hz * i / sr)));
@@ -150,7 +165,7 @@ static void transparentStyle (float ceiling)
         const auto r = run (e, tone);
         const double third = dB (toneLevel (r.out[0], 3 * hz, sr, n, (int) sr * 2) / toneLevel (r.out[0], hz, sr, n, (int) sr * 2));
         std::printf ("      a tone of %.0f Hz held 3 dB over: third harmonic at %.0f dB\n", hz, third);
-        check (third < -110, "a tone alone hides nothing: its gain does not move");
+        check (third < -110, "a tone alone hides nothing: it gets a steady gain, and stays pure");
     }
     {
         // An attack of a hundredth of a second over quiet music
@@ -162,8 +177,8 @@ static void transparentStyle (float ceiling)
         const auto r = run (e, music);
         int first = 1 << 30, last = 0;
         for (int i = 0; i < (int) r.out[0].size(); ++i) if (std::abs (r.out[0][(size_t) i] - r.driven[0][(size_t) i]) > 1.0e-7f) { first = std::min (first, i); last = i; }
-        std::printf ("      a lone attack: the gain moves for %.1f ms\n", 1000.0 * (last - first) / sr);
-        check (last > first && last - first < (int) (0.008 * sr), "a lone attack is brought down in less than 8 ms, and nothing else is touched");
+        std::printf ("      a lone attack: the signal changes for %.1f ms\n", 1000.0 * (last - first) / sr);
+        check (last > first && last - first < (int) (0.012 * sr), "a lone attack is brought down in less than 12 ms, and nothing else is touched");
     }
     {
         const auto loud = ensemble (sr, 8, ceiling * std::pow (10.0f, 5.0f / 20.0f));
@@ -183,6 +198,20 @@ static void transparentStyle (float ceiling)
         }
         std::printf ("      +5 dB: %.2f LU lost, %.2f in the selective style\n", lost[0], lost[1]);
         check (lost[0] < 0.6 * lost[1], "it takes much less loudness away than the selective style");
+
+        // What it adds stays hidden, further the higher the smoothness; a clip leaves the level more still
+        double under[3], level[3], loud_[3];
+        const struct { float smoothness, clip; } sets[3] { { 0.5f, 1.0f }, { 1.0f, 1.0f }, { 1.0f, 0.5f } };
+        for (int k = 0; k < 3; ++k)
+        {
+            Engine e; make (e, sr); e.setSmoothness (sets[k].smoothness); e.setClip (sets[k].clip);
+            const auto q = run (e, loud);
+            under[k] = heard (q.driven, q.out, sr); level[k] = -dB (1 - q.wide); loud_[k] = loudnessOf (q.driven, sr) - loudnessOf (q.out, sr);
+            std::printf ("      smoothness %.0f%%, clip %.0f dB: at worst %.1f dB over the masking threshold, the level %.2f dB down at most, %.2f LU lost\n", 100 * sets[k].smoothness, -dB (sets[k].clip), under[k], level[k], loud_[k]);
+            check (std::max (truePeak (q.out[0]), truePeak (q.out[1])) <= ceiling * 1.0024, "true peak under the ceiling");
+        }
+        check (under[0] < -5 && under[1] < -10 && under[1] < under[0], "what it adds stays under what the music hides");
+        check (under[2] < 0 && loud_[2] < loud_[1], "a clip gives loudness back, and stays under it too");
 
         Engine a, b; make (a, sr); make (b, sr);
         const auto one = run (a, loud, 4096), two = run (b, loud, 37);

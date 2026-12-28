@@ -720,8 +720,8 @@ void WaveView::paintStill (juce::Graphics& g)
     auto legend = juce::Rectangle<float> (6.0f, lane + kLane - 17.0f, 400.0f, 15.0f);
     const bool bands = result == nullptr ? selective : result->bands > 0.005 || result->sides > 0.005;
     if (bands) { g.setColour (earth.cut); g.drawText ("Targeted bands", legend.removeFromLeft (106.0f), juce::Justification::centredLeft); }
-    g.setColour (earth.wide);      g.drawText (bands ? "Wideband" : "Limiter", legend.removeFromLeft (76.0f), juce::Justification::centredLeft);
-    g.setColour (earth.clipped);   g.drawText ("Clip", legend.removeFromLeft (50.0f), juce::Justification::centredLeft);
+    g.setColour (earth.wide);      g.drawText (bands ? "Wideband" : "Level", legend.removeFromLeft (bands ? 76.0f : 46.0f), juce::Justification::centredLeft);
+    g.setColour (earth.clipped);   g.drawText (bands ? "Clip" : "Peaks", legend.removeFromLeft (50.0f), juce::Justification::centredLeft);
     g.setColour (earth.dim);
     g.drawText (number (-kCutRange, 0) + " dB", juce::Rectangle<float> ((float) w - 70.0f, lane + kLane - 17.0f, 70.0f, 15.0f), juce::Justification::centredRight);
 
@@ -826,10 +826,10 @@ EventList::EventList()
     h.addColumn ("Time", 1, 72, 30, -1, flags);
     h.addColumn ("Length", 2, 56, 30, -1, flags);
     h.addColumn ("Over", 3, 46, 30, -1, flags);
-    h.addColumn ("Clip", 4, 42, 30, -1, flags);
+    h.addColumn ("Peaks", 4, 48, 30, -1, flags);
     h.addColumn ("Bands", 5, 52, 30, -1, flags);
     h.addColumn ("At", 6, 68, 30, -1, flags);
-    h.addColumn ("Wide", 7, 46, 30, -1, flags);
+    h.addColumn ("Level", 7, 46, 30, -1, flags);
     h.setSortColumnId (1, true);
     table.setHeaderHeight (28);
     table.setRowHeight (24);
@@ -846,6 +846,12 @@ void EventList::setEvents (const std::vector<Event>& all, bool midSide)
     table.deselectAllRows();
     table.updateContent();
     table.repaint();
+}
+
+void EventList::setSelective (bool bands)
+{
+    table.getHeader().setColumnName (4, bands ? "Clip" : "Peaks");
+    table.getHeader().setColumnName (7, bands ? "Wide" : "Level");
 }
 
 void EventList::choose (int row)
@@ -997,7 +1003,7 @@ FileComponent::FileComponent (bool withAudio) : audioWanted (withAudio)
     };
 
     const char* tips[] { "Gain applied before the limiter, the same for every file.",
-                         "Clips the top of short peaks before the limiter, by this depth at most and never below the ceiling. A peak that lasts (a held low note, a voice) is left to the limiter: clipping it would chop whatever sits on it. At 0 dB nothing is clipped.",
+                         "Transparent: up to this much of each peak is shaved rather than turned down, as long as the music hides it. The level moves less. Selective: clips the highest short peaks before the limiter, by this depth at most and never below the ceiling. At 0 dB nothing more is clipped.",
                          "0%: a wideband limiter. 100%: the bands that make a peak take all the reduction they can, 6 dB at most each." };
     const double gains[4] { -12.0, 18.0, 0.1, 0.0 };
     const auto turn = [this] (Fader& f, const char* tip, const double (&range_)[4], int decimals)
@@ -1035,10 +1041,10 @@ FileComponent::FileComponent (bool withAudio) : audioWanted (withAudio)
     clip.setRange (0.0, 6.0, 0.1);
     fine (ceiling, -6.0, 0.0, -1.0, 104, "", [] (double v) { return number ((float) v) + " dBTP"; });
     ceiling.setRange (-6.0, 0.0, 0.1);
-    fine (smoothness, 0.0, 100.0, 50.0, 48, "How far what the limiter adds stays under what the ear can hear behind the music. 0%: right under it, the shortest gestures, the loudest. 100%: far under it, slower and smoother.",
+    fine (smoothness, 0.0, 100.0, 50.0, 48, "How far what the limiter adds stays under what the ear can hear behind the music. 0%: just under it, the level moves the least. 100%: far under it, and the slow gain does more of the work.",
           [] (double v) { return juce::String (juce::roundToInt (v)) + "%"; });
     fine (selectivity, 0.0, 100.0, 60.0, 48, tips[2], [] (double v) { return juce::String (juce::roundToInt (v)) + "%"; });
-    fine (softness, 0.0, 100.0, 0.0, 104, "0%: hard clip. Higher, the corner becomes a curve that starts under the clip level, with fewer high harmonics. The peak ends at the same height.",
+    fine (softness, 0.0, 100.0, 0.0, 104, "Selective style only. 0%: hard clip. Higher, the corner becomes a curve that starts under the clip level, with fewer high harmonics. The peak ends at the same height.",
           [] (double v) { return "softness " + juce::String (juce::roundToInt (v)) + "%"; });
     fine (spared, -100.0, 100.0, 0.0, 80, "In Mid/Side, protects the mid or the side: at 100% the bands leave it alone and the other part takes the reduction. Double-click: neutral.",
           [] (double v) { return std::abs (v) < 0.5 ? juce::String ("Neutral") : juce::String (v > 0.0 ? "Side " : "Mid ") + juce::String (juce::roundToInt (std::abs (v))) + "%"; });
@@ -1287,10 +1293,11 @@ void FileComponent::showSuggestion()
 void FileComponent::settingsChanged()
 {
     const auto s = settings();
-    softness.setEnabled (s.clip > 0.0);
-    spared.setEnabled (s.midSide);
     const bool bands = s.style == limiter::Engine::selective;
+    softness.setEnabled (s.clip > 0.0 && bands);
+    spared.setEnabled (s.midSide);
     wave.setSelective (bands);
+    list.setSelective (bands);
     for (auto* c : std::initializer_list<juce::Component*> { &smoothness, &smoothnessName }) c->setVisible (! bands);
     for (auto* c : std::initializer_list<juce::Component*> { &selectivity, &selectivityName, &release, &releaseName, &midSide, &spared }) c->setVisible (bands);
     range.setEnabled (rangeOn.getToggleState());

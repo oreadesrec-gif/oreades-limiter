@@ -282,10 +282,10 @@ const Factory kFactory[] {
     //                                         style  smooth  clip  soft   sel  m/s  bias  release  lift  up to  strength  ahead
     { "Default",                                { 0, 50.0f, 0.0f,  0.0f, 60.0f, 0, 0.0f,    1, 0, 6.0f, 50.0f, 3.0f } },
     { "Held sounds: organ, strings, choir",     { 0, 80.0f, 0.0f,  0.0f, 60.0f, 0, 0.0f,    0, 0, 6.0f, 50.0f, 3.0f } },
-    { "Lone peaks: piano, percussion",          { 0, 30.0f, 0.0f, 50.0f, 60.0f, 0, 0.0f,    2, 0, 6.0f, 50.0f, 3.0f } },
+    { "Lone peaks: piano, percussion",          { 0, 30.0f, 0.0f,  0.0f, 60.0f, 0, 0.0f,    2, 0, 6.0f, 50.0f, 3.0f } },
     { "Raise quiet passages",                   { 0, 50.0f, 0.0f,  0.0f, 60.0f, 0, 0.0f,    1, 1, 6.0f, 50.0f, 3.0f } },
     { "Voice in the centre kept",               { 1, 50.0f, 0.0f,  0.0f, 60.0f, 1, -60.0f,  1, 0, 6.0f, 50.0f, 3.0f } },
-    { "Dense and loud",                         { 0,  0.0f, 1.0f, 50.0f, 60.0f, 0, 0.0f,    1, 0, 6.0f, 50.0f, 3.0f } },
+    { "Dense and loud",                         { 0,  0.0f, 0.0f,  0.0f, 60.0f, 0, 0.0f,    1, 0, 6.0f, 50.0f, 3.0f } },
 };
 }
 

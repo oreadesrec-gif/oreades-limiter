@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(OreadesLimiter VERSION 0.17.0 LANGUAGES C CXX)
+project(OreadesLimiter VERSION 0.18.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -19,7 +19,7 @@ FetchContent_Declare(JUCE
 FetchContent_MakeAvailable(JUCE)
 
 # Engine: plain C++, no JUCE, so it can be unit-tested on its own.
-add_library(limiter_engine STATIC src/Fft.cpp src/Dips.cpp src/Engine.cpp)
+add_library(limiter_engine STATIC src/Fft.cpp src/Masking.cpp src/Pulses.cpp src/Engine.cpp)
 target_include_directories(limiter_engine PUBLIC src)
 set_target_properties(limiter_engine PROPERTIES POSITION_INDEPENDENT_CODE ON)
 if(MSVC)

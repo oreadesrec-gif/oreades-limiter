@@ -1,0 +1,102 @@
+#pragma once
+#include "GainSmoother.h"
+#include "Masking.h"
+#include "Ring.h"
+#include <array>
+#include <memory>
+#include <vector>
+
+namespace limiter
+{
+/** The peaks taken down by something the music hides.
+
+    A gain that dips around a peak lowers everything that sounds at that instant, and
+    leaves its trace all over the spectrum. Here each crest over the ceiling has a short
+    pulse subtracted from it instead, ten milliseconds long and with the spectrum of what
+    the music masks at that instant: it has its strength where the ear is busy, and next
+    to nothing where it would be heard. The sizes of the pulses are found together, crest
+    by crest and several times over, so that the sum just touches the ceiling (after
+    Defraene et al., perception-based clipping). The level of the music does not move.
+
+    When the pulses alone would come too close to being heard, a slow and steady
+    reduction takes a part of the work: a quarter, half, three quarters or all of it. The
+    five ways are worked out side by side; every ten milliseconds, what each adds is
+    measured against the masking threshold and the first that stays under it by the
+    wanted margin is taken. A held note alone hides nothing: it gets the slow reduction
+    alone, and stays a pure note.
+
+    Each way brings every peak down on its own, so any mix of two of them does too:
+    passing from one to the other never lets a peak through. The pulses are found for
+    each channel; the slow reduction is the same for both. */
+class Pulses
+{
+public:
+    static constexpr int kWays = 5;
+
+    /** `room`: samples between the instant a sample comes in and the one its reduction is wanted. */
+    void prepare (double sampleRate, int room);
+    void reset() noexcept;
+
+    /** How far under the masking threshold what the limiter adds must stay, in dB (negative). */
+    void setMargin (float decibels) noexcept { margin = decibels; }
+
+    /** The clipping: up to this much of each peak (1 = none, 0.5 = 6 dB) is left to the pulses
+        without asking for the margin, as long as they stay under the threshold itself. */
+    void setClip (float keep) noexcept { clip = keep; }
+
+    /** One sample: the signal, the reduction (0..1) wanted there for both channels, and the
+        height to stay under. Gives what to subtract from the sample of `room` ago. */
+    struct Taken { float left = 0.0f, right = 0.0f, peak = 0.0f, level = 0.0f; };   // peak, level: 0..1, what the peak there and the whole signal lose. For the display
+    Taken process (float left, float right, float need, float target) noexcept;
+
+    /** What is in use, from 0 (the pulses alone) to kWays - 1 (the slow reduction alone). For the tests. */
+    float way() const noexcept { return shown; }
+
+private:
+    static constexpr int kPulsed = kWays - 1, kTaps = 32;
+    static constexpr int kSpan = 11;                       // hops kept
+    static constexpr int kFrames = 6;
+    enum { hear, sculpt, solveFirst, studyFirst = solveFirst + 2 * kPulsed, allDone = studyFirst + kPulsed };
+
+    void turn() noexcept;
+    void runUnit (int) noexcept;
+    void sculptPulses() noexcept;
+    void solve (int way, int channel) noexcept;
+    void study (int way) noexcept;
+    int at (int hopsBack) const noexcept { return (kSpan - 1 - hopsBack) * hop; }   // of a hop boundary, in the arrays kept at the sample rate
+    Masking::Frame& frame (int hopsBack) noexcept { return frames[(size_t) ((turns - hopsBack + 8 * kFrames) % kFrames)]; }   // centred there
+
+    int hop = 512, size = 2048, fine = 4, reach = 1024;    // reach: of a pulse, each side, in fine points
+    int attack = 990;
+    Masking masking;
+    std::array<Masking::Frame, kFrames> frames;
+    std::unique_ptr<Fft> shaper;
+    std::vector<float> shaperRe, shaperIm, taper, up;      // up: the points between two samples, [phase][tap]
+    std::vector<int> bandBelow;                            // of each bin of the shaper, and how far to the next
+    std::vector<float> bandAlong, top;
+    std::array<std::array<std::vector<float>, 2>, kFrames> pulse;
+
+    std::array<std::vector<float>, 2> signal;              // at the sample rate, the last kSpan hops
+    std::vector<float> wanted, under;                      // the need, and the slow reduction
+    std::array<std::array<std::vector<float>, 2>, kPulsed> sum;     // of the pulses, at the sample rate
+    std::array<std::array<std::vector<float>, 2>, kPulsed> left;    // what is left of the signal, on the fine grid: three hops
+    std::array<std::array<std::vector<float>, 2>, kPulsed> height;  // of the pulse at each fine point
+    std::array<std::array<std::vector<int>, 2>, kPulsed> crests;    // where it is not zero
+    std::array<std::vector<float>, 2> points;              // the signal on the fine grid: the newest hop of `left`
+    std::vector<float> takenL, takenR;
+
+    Ring early[3];                                         // makes up for the room that is not needed
+    int spare = 0, sparePos = 0;
+    GainSmoother slowly;
+    float steady = 0.0f, steadyDecay = 0.9999f;            // the slow reduction before its attack is smoothed
+    int wait = 0, waiting = 0;                             // it holds from one crest to the next
+    float level = 0.9f;
+
+    int hopPos = 0, unit = allDone, turns = 0;
+    int needAge = 1 << 29, slowAge = 1 << 29;              // samples since either was last above zero
+    bool working = false;
+    float margin = -9.0f, clip = 1.0f, found = 0.0f, nearly = 0.0f, before = 0.0f;
+    std::array<float, 3> raw {};                           // way found for the last frames, newest first
+    float from = 0.0f, to = 0.0f, shown = 0.0f;
+};
+}

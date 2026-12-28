@@ -69,8 +69,9 @@ void Engine::prepare (double sampleRate, int maxBlock)
     }
     overs.prepare (ringSize);
     theirs.prepare (ringSize);
-    dipTrail.assign ((size_t) stageSize, 0.0f);
-    dips.prepare (sampleRate, bankDelay + look - TruePeak::kHalf);
+    peakTrail.assign ((size_t) stageSize, 0.0f);
+    levelTrail = peakTrail;
+    pulses.prepare (sampleRate, bankDelay + look - TruePeak::kHalf);
     bandBlock.assign ((size_t) (block * 2 * kBands), 0.0f);
     nextBlock = bandBlock;
     bandRing.assign ((size_t) (look * 2 * kBands), 0.0f);
@@ -83,8 +84,9 @@ void Engine::reset() noexcept
     clipper.reset();
     overs.clear();
     theirs.clear();
-    dips.reset();
-    std::fill (dipTrail.begin(), dipTrail.end(), 0.0f);
+    pulses.reset();
+    std::fill (peakTrail.begin(), peakTrail.end(), 0.0f);
+    std::fill (levelTrail.begin(), levelTrail.end(), 0.0f);
     bandSoon = bandLater = wideSoon = wideLater = wideDoubt = 0;
     std::fill (bandBlock.begin(), bandBlock.end(), 0.0f);
     std::fill (nextBlock.begin(), nextBlock.end(), 0.0f);
@@ -286,8 +288,8 @@ Engine::Output Engine::process (float* left, float* right, int numSamples) noexc
     clipper.setTimes (clipShort.load (std::memory_order_relaxed), clipLong.load (std::memory_order_relaxed));
     const int stageDelay = TruePeak::kHalf + wideSmoother.delay();
     const bool banded = style.load (std::memory_order_relaxed) == selective;
-    const int dipAge = TruePeak::kHalf + dips.delay(), dipSpan = dips.span();
-    dips.setMargin (-12.0f * std::clamp (smoothness.load (std::memory_order_relaxed), 0.0f, 1.0f));
+    pulses.setClip (clipGoal);
+    pulses.setMargin (-3.0f - 12.0f * std::clamp (smoothness.load (std::memory_order_relaxed), 0.0f, 1.0f));
 
     for (int i = 0; i < numSamples; ++i)
     {
@@ -303,7 +305,7 @@ Engine::Output Engine::process (float* left, float* right, int numSamples) noexc
             driven[c] = v * gain;
             pre[(size_t) c].write (pos, driven[c]);
         }
-        clipper.process (driven[0], driven[1], clip, target, softness);   // out: clipper.delay() late
+        clipper.process (driven[0], driven[1], banded ? clip : 1.0f, target, softness);   // out: clipper.delay() late
         for (int c = 0; c < 2; ++c) wet[(size_t) c].write (pos, driven[c]);
 
         // --- true peak after each sample, read as it comes in: TruePeak::kHalf
@@ -348,8 +350,8 @@ Engine::Output Engine::process (float* left, float* right, int numSamples) noexc
             const float peak = std::max ({ a[0], a[1], b[0], b[1] });
             if (peak > ceil) need = 1.0f - target / peak;
         }
-        const float dip = dips.process (need, wet[0].at (pos, dipAge + dipSpan - 1) + dipSpan - 1,
-                                             wet[1].at (pos, dipAge + dipSpan - 1) + dipSpan - 1);
+        const auto taken = pulses.process (*wet[0].at (pos, TruePeak::kHalf), *wet[1].at (pos, TruePeak::kHalf), need, target);
+        const bool pulsed = taken.left != 0.0f || taken.right != 0.0f;
 
         // --- bands: which ones make this peak?
         const float* bands = bandBlock.data() + (size_t) (blockPos * 2 * kBands);
@@ -396,12 +398,13 @@ Engine::Output Engine::process (float* left, float* right, int numSamples) noexc
         for (int c = 0; c < 2; ++c)
         {
             float v = busy ? ages[c] - (c == 0 ? removedMid + removedSide : removedMid - removedSide) : ages[c];
-            if (dip > 0.0f) v *= 1.0f - dip;
+            if (pulsed) v -= c == 0 ? taken.left : taken.right;
             stage[(size_t) c].write (stagePos, v);
             if (std::abs (v) > quiet) stageLoudAge = 0;
         }
-        dipTrail[(size_t) stagePos] = dip;
-        plainAge = busy || dip > 0.0f ? 0 : std::min (plainAge, 1 << 29) + 1;
+        peakTrail[(size_t) stagePos] = taken.peak;
+        levelTrail[(size_t) stagePos] = taken.level;
+        plainAge = busy || pulsed ? 0 : std::min (plainAge, 1 << 29) + 1;
         if (blockBands != 0 || emptySlots < look)   // else the ring holds nothing, and nothing comes in
         {
             std::memcpy (slot, bands, sizeof (float) * 2 * kBands);
@@ -414,7 +417,7 @@ Engine::Output Engine::process (float* left, float* right, int numSamples) noexc
         // signal of this stage is no longer that one: a peak here that was not
         // one there means the count cannot be trusted for a while.
         if (wideDoubt > 0) --wideDoubt;
-        const bool alone = *theirs.at (pos, bankDelay + look) == 0.0f;   // after the dips: what little is left goes with its peak
+        const bool alone = *theirs.at (pos, bankDelay + look) == 0.0f;   // after the pulses: what little is left goes with its peak
         wideRelease.decay (! alone && (wideSoon > 0 || wideDoubt > 0), ! alone && (wideLater > 0 || wideDoubt > 0), alone ? (int) ReleaseState::fitted : returning);
         // Where the bands took nothing, this stage sees the signal the peaks were
         // read from on the way in: the same readings serve again.
@@ -444,8 +447,9 @@ Engine::Output Engine::process (float* left, float* right, int numSamples) noexc
         {
             int from = stagePos - stageDelay;
             if (from < 0) from += stageSize;
-            const float all = 1.0f - (1.0f - wide) * (1.0f - dipTrail[(size_t) from]);
+            const float all = 1.0f - (1.0f - wide) * (1.0f - levelTrail[(size_t) from]);
             if (all > 0.0f) raise (wideMeter, all);
+            if (peakTrail[(size_t) from] > 0.0f) raise (peakMeter, peakTrail[(size_t) from]);
         }
 
         for (int c = 0; c < 2; ++c)

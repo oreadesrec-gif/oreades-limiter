@@ -414,7 +414,7 @@ std::string render (const fs::path& input, const fs::path& masterPath, const fs:
             e.wide = std::max (e.wide, res.wideCurve[i]);
             if (res.bandCurve[i] > e.bands) { e.bands = res.bandCurve[i]; e.bandHz = engine.bandCentre (bandAt[i]); e.side = bandSide[i] != 0; }
         }
-        for (size_t i = k > 0 ? k - 1 : k; i <= std::min (end + 1, steps - 1); ++i) top = std::max (top, drivenPeak[i]);   // a dip of a millisecond may be counted one step away from its peak
+        for (size_t i = k > 0 ? k - 1 : k; i <= std::min (end + 1, steps - 1); ++i) top = std::max (top, drivenPeak[i]);   // a very short reduction may be counted one step away from its peak
         e.over = (float) dB (top / ceilingLinear);
         res.active += e.length;
         res.events.push_back (e);
@@ -821,7 +821,7 @@ std::string describe (const std::string& fileName, const std::string& masterName
     add ("\n  file       : %s, %.0f Hz, %d-bit%s, %s, %s\n", fileName.c_str(), a.rate, a.bits, a.isFloat ? " float" : "", a.channels == 1 ? "mono" : "stereo", length (a.seconds()).c_str());
     add ("  settings   : gain %s dB, ceiling %s dBTP, %s %s%%, clip %s dB", signedNum (set.gain).c_str(), num (set.ceiling).c_str(),
          set.style == Engine::selective ? "selective style, selectivity" : "transparent style, smoothness", num (set.style == Engine::selective ? set.selectivity : set.smoothness, 0).c_str(), num (set.clip).c_str());
-    if (set.clip > 0.0) add (" (softness %s%%)", num (set.softness, 0).c_str());
+    if (set.clip > 0.0 && set.style == Engine::selective) add (" (softness %s%%)", num (set.softness, 0).c_str());
     if (set.style == Engine::selective) add (", release %s", set.returnStyle == ReleaseState::steady ? "steady" : set.returnStyle == ReleaseState::fitted ? "fitted" : "short");
     if (set.style == Engine::selective && set.midSide)
     {
@@ -875,7 +875,7 @@ std::string describe (const std::string& fileName, const std::string& masterName
             if (set.midSide) add (" (%s)", r.sideMost ? "side" : "mid");
         }
         else if (set.style == Engine::selective) add ("bands 0 dB");
-        add (most > 0.005 || set.style == Engine::selective ? ", wideband %s dB, clip %s dB\n" : "%s dB, clip %s dB\n", num (r.wide).c_str(), num (r.clip).c_str());
+        add (most > 0.005 || set.style == Engine::selective ? ", wideband %s dB, clip %s dB\n" : "level %s dB, peaks %s dB\n", num (r.wide).c_str(), num (r.clip).c_str());
 
         if (eventsShown > 0 && ! r.events.empty())
         {
@@ -884,14 +884,15 @@ std::string describe (const std::string& fileName, const std::string& masterName
             const int shownCount = std::min ((int) byDepth.size(), eventsShown);
             add ("\n  %d place%s where the limiter worked%s:\n", (int) r.events.size(), r.events.size() == 1 ? "" : "s",
                  (int) r.events.size() > shownCount ? (", the " + std::to_string (shownCount) + " deepest").c_str() : "");
-            add ("        at        for     over by     clip    bands             wideband\n");
+            add (set.style == Engine::selective ? "        at        for     over by     clip    bands             wideband\n" : "        at        for     over by    peaks                         level\n");
             for (int i = 0; i < shownCount; ++i)
             {
                 const auto& e = byDepth[(size_t) i];
                 const std::string where = e.bands > 0.005f ? " " + hz (e.bandHz) + (set.midSide ? (e.side ? " side" : " mid") : "") : "";
-                add ("  %10s  %7s  %6s dB  %5s dB  %5s dB%-11s  %5s dB\n", timecode (e.start).c_str(),
+                const std::string banded = set.style == Engine::selective || e.bands > 0.005f ? num (e.bands) + " dB" + where : "";
+                add ("  %10s  %7s  %6s dB  %5s dB  %-19s  %5s dB\n", timecode (e.start).c_str(),
                      (e.length < 1.0 ? num (e.length * 1000.0, 0) + " ms" : num (e.length) + " s").c_str(),
-                     num (e.over).c_str(), num (e.clip).c_str(), num (e.bands).c_str(), where.c_str(), num (e.wide).c_str());
+                     num (e.over).c_str(), num (e.clip).c_str(), banded.c_str(), num (e.wide).c_str());
             }
         }
     }

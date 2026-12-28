@@ -144,6 +144,7 @@ class EventList : public juce::Component, private juce::TableListBoxModel
 public:
     EventList();
     void setEvents (const std::vector<Event>&, bool midSide);
+    void setSelective (bool);   // each style has its own names for what it takes
     int size() const noexcept { return (int) events.size(); }
     void choose (int row);   // as a click on that row would
     void resized() override { table.setBounds (getLocalBounds()); }
@@ -317,7 +318,7 @@ private:
     juce::Slider softness, spared, range;
     juce::Label releaseName, selectivityName, smoothnessName;
     Choices style { { "Transparent", "Selective" },
-                    { "One gain for the whole signal, lowered around each peak for the shortest time the music hides. The balance between the frequencies and between the channels never moves.",
+                    { "Takes each peak down with a short pulse shaped to hide under the music, and leaves the level alone. Where the music hides too little, a slow gain takes a part of the work.",
                       "Only the bands that make a peak are lowered. The rest keeps its level, and the balance between the frequencies moves with the peaks." } };
     juce::ToggleButton midSide, rangeOn, liftOn;
     std::array<juce::Slider, 5> lift;             // most, under, strength, room, time

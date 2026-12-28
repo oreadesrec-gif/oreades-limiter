@@ -187,8 +187,16 @@ void Readings::paint (juce::Graphics& g)
     std::vector<One> all { { "Short-term", shown (processor.loudness.shortTerm, "LUFS"), ink.text }, { "Range", shown (processor.loudness.range, "LU"), ink.text },
                            { "True peak", shown (peakMax, "dBTP"), ink.text } };
     if (processor.riding()) all.push_back ({ "Raised", "+" + number (processor.rider.gain()) + " dB", ink.raised });
-    all.push_back ({ "Taken", number (-taken) + " dB", ink.cut });
-    if (processor.state.getRawParameterValue ("clip")->load() > 0.0f) all.push_back ({ "Clipped", number (-clip) + " dB", ink.clipped });
+    if (processor.state.getRawParameterValue ("style")->load() < 0.5f)
+    {
+        all.push_back ({ "Peaks", number (-clip) + " dB", ink.clipped });
+        all.push_back ({ "Level", number (-taken) + " dB", ink.wide });
+    }
+    else
+    {
+        all.push_back ({ "Taken", number (-taken) + " dB", ink.cut });
+        if (processor.state.getRawParameterValue ("clip")->load() > 0.0f) all.push_back ({ "Clipped", number (-clip) + " dB", ink.clipped });
+    }
     const float each = juce::jmin (112.0f, ((float) getWidth() - 196.0f) / (float) all.size());
     float x = 196.0f;
     for (const auto& one : all)
@@ -292,7 +300,7 @@ void PeakView::paint (juce::Graphics& g)
 //==============================================================================
 HistoryView::HistoryView()
 {
-    setTooltip ("The last minute. From the top: what the limiter took, in orange by the bands, in yellow on the whole signal, in violet by the clip. At the bottom, the peaks that came out. The green line is the gain given to quiet passages.");
+    setTooltip ("The last minute. From the top: what was taken, in violet off the peaks, in yellow off the whole signal, in orange by the bands. At the bottom, the peaks that came out. The green line is the gain given to quiet passages.");
 }
 
 void HistoryView::add (const Moment& m, double now)
@@ -391,7 +399,7 @@ LimiterEditor::LimiterEditor (LimiterProcessor& p)
       listen ({ "Master", "Original", "Delta" }, { "The final result", "The input signal, without the gain or the limiter", "Only what the limiter removes" }, true),
       slots ({ "A", "B" }, { "The first set of settings", "The second set of settings, to compare. It starts as a copy of the first." }, true),
       style ({ "Transparent", "Selective" },
-             { "One gain for the whole signal, lowered around each peak for the shortest time the music hides. The balance between the frequencies and between the channels never moves.",
+             { "Takes each peak down with a short pulse shaped to hide under the music, and leaves the level alone. Where the music hides too little, a slow gain takes a part of the work.",
                "Only the bands that make a peak are lowered. The rest keeps its level, and the balance between the frequencies moves with the peaks." }),
       styleLink (*p.state.getParameter ("style"), [this] (float v) { showStyle (juce::roundToInt (v)); }),
       release ({ "Steady", "Short", "Fitted" },
@@ -434,7 +442,7 @@ LimiterEditor::LimiterEditor (LimiterProcessor& p)
     selectivity.showFigure (0);
     gain.slider.setTooltip ("Gain applied before the limiter.");
     raise.slider.setTooltip ("A slow gain ahead of the limiter that raises the quiet passages, by this much at most, and leaves the loud ones untouched. Which passages are quiet is set in Advanced.");
-    smoothness.slider.setTooltip ("How far what the limiter adds stays under what the ear can hear behind the music. 0%: right under it, the shortest gestures, the loudest. 100%: far under it, slower and smoother.");
+    smoothness.slider.setTooltip ("How far what the limiter adds stays under what the ear can hear behind the music. 0%: just under it, the level moves the least. 100%: far under it, and the slow gain does more of the work.");
     selectivity.slider.setTooltip ("0%: a wideband limiter. 100%: the bands that make a peak take all the reduction they can, 6 dB at most each.");
     for (auto* f : { &gain, &raise, &smoothness, &selectivity }) addAndMakeVisible (f);
     style.onChange = [this] { styleLink.setValueAsCompleteGesture ((float) style.index()); };
@@ -468,8 +476,8 @@ LimiterEditor::LimiterEditor (LimiterProcessor& p)
     fine (lift[2], "liftfloor", "room", " LUFS", 0, 108, "The loudness under which there is only the room, or the end of a reverberation. The gain is held there instead of rising.");
     fine (lift[3], "liftahead", "ahead", " s", 1, 108, "How far ahead the gain knows the music, to be back down before a loud passage. It is a latency, told to the host. The longer, the slower the moves.");
     for (auto& l : lift) l.slider.getProperties().set ("leaf", true);
-    fine (clip, "clip", "depth", " dB", 1, 100, "Clips the top of short peaks before the limiter, by this depth at most and never below the ceiling. A peak that lasts (a held low note, a voice) is left to the limiter: clipping it would chop whatever sits on it. At 0 dB nothing is clipped.");
-    fine (softness, "clipsoft", "softness", "%", 0, 100, "0%: hard clip. Higher, the corner becomes a curve that starts under the clip level, with fewer high harmonics. The peak ends at the same height.");
+    fine (clip, "clip", "depth", " dB", 1, 100, "Transparent: up to this much of each peak is shaved rather than turned down, as long as the music hides it. The level moves less. Selective: clips the highest short peaks before the limiter, by this depth at most and never below the ceiling. At 0 dB nothing more is clipped.");
+    fine (softness, "clipsoft", "softness", "%", 0, 100, "Selective style only. 0%: hard clip. Higher, the corner becomes a curve that starts under the clip level, with fewer high harmonics. The peak ends at the same height.");
     fine (spared, "msbias", "", "", -1, 80, "In Mid/Side, protects the mid or the side: at 100% the bands leave it alone and the other part takes the reduction. Double-click: neutral.");
 
     midSide.setButtonText ("Mid/Side");
@@ -583,7 +591,7 @@ void LimiterEditor::refresh()
     const bool raising = value ("lift") > 0.5f;
     if (raise.slider.isEnabled() != raising) { raise.slider.setEnabled (raising); raise.repaint(); }
     for (auto& l : lift) l.slider.setEnabled (raising);
-    softness.slider.setEnabled (value ("clip") > 0.0f);
+    softness.slider.setEnabled (value ("clip") > 0.0f && value ("style") > 0.5f);
     spared.slider.setEnabled (value ("midside") > 0.5f && value ("style") > 0.5f);
 }
 
