@@ -15,7 +15,6 @@ constexpr float kLast = (float) (Pulses::kWays - 1);
 constexpr float kFollow = 0.5f;                        // how closely the spectrum of a pulse follows the threshold (in dB): 1 would leave it too narrow for its length
 constexpr int kPasses = 16;                            // over the crests, each hop; a crest is there for two hops
 constexpr float kClose = 1.0e-3f;                      // how near to the ceiling is near enough
-constexpr int kDelay = 9;                              // hops
 
 double bessel (double x)
 {
@@ -39,11 +38,9 @@ void shift (std::vector<float>& v, int by) noexcept
                   two hops before its centre */
 void Pulses::prepare (double sampleRate, int room)
 {
-    int factor = 1;
-    while (sampleRate > 50000.0 * factor) factor *= 2;
-    hop = 512 * factor;     // 11 ms at 48 kHz
+    hop = hopAt (sampleRate);
     size = 4 * hop;
-    fine = std::max (1, 4 / factor);
+    fine = std::max (1, 4 * 512 / hop);
     reach = hop * fine / 2;
     spare = std::max (0, room - kDelay * hop);
     for (auto& e : early) e.prepare (spare + 1);

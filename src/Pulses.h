@@ -35,6 +35,8 @@ public:
 
     /** `room`: samples between the instant a sample comes in and the one its reduction is wanted. */
     void prepare (double sampleRate, int room);
+    /** The least it can do with. */
+    static int roomNeeded (double sampleRate) noexcept { return kDelay * hopAt (sampleRate); }
     void reset() noexcept;
 
     /** How far under the masking threshold what the limiter adds must stay, in dB (negative). */
@@ -56,6 +58,13 @@ private:
     static constexpr int kPulsed = kWays - 1, kTaps = 32;
     static constexpr int kSpan = 11;                       // hops kept
     static constexpr int kFrames = 6;
+    static constexpr int kDelay = 9;                       // hops
+    static int hopAt (double sampleRate) noexcept          // 11 ms at 48 kHz
+    {
+        int n = 512;
+        for (double r = 50000.0; sampleRate > r; r *= 2.0) n *= 2;
+        return n;
+    }
     enum { hear, sculpt, solveFirst, studyFirst = solveFirst + 2 * kPulsed, allDone = studyFirst + kPulsed };
 
     void turn() noexcept;

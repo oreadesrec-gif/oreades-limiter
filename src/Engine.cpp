@@ -28,7 +28,7 @@ void Engine::prepare (double sampleRate, int maxBlock)
     half = 2048 * factor;
     fftSize = 8192 * factor;
     bankDelay = 2 * block + half;
-    look = (int) std::lround (0.014 * sampleRate);
+    look = std::max ((int) std::lround (0.014 * sampleRate), Pulses::roomNeeded (sampleRate) + TruePeak::kHalf - bankDelay);
     stageHold = std::max (8, (int) std::lround (0.003 * sampleRate));
 
     fft = std::make_unique<Fft> (fftSize);

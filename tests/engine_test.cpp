@@ -129,7 +129,7 @@ static void transparentStyle (float ceiling)
     const auto make = [ceiling] (Engine& e, double sr) { e.prepare (sr, 4096); e.setCeiling (ceiling); };
     const auto loudnessOf = [] (const Stereo& s, double sr) { Loudness l; l.prepare (sr); l.process (s[0].data(), s[1].data(), (int) s[0].size()); return (double) l.integrated.load(); };
 
-    for (double sr : { 44100.0, 48000.0, 96000.0, 192000.0 })
+    for (double sr : { 32000.0, 44100.0, 48000.0, 64000.0, 96000.0, 192000.0 })
     {
         Engine e; make (e, sr);
         const int lat = e.latency();
