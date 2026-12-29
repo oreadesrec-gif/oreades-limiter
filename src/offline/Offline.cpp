@@ -218,7 +218,7 @@ Ride compose (const std::vector<double>& blocks, int hop, const Settings& set, d
 }
 
 std::string render (const fs::path& input, const fs::path& masterPath, const fs::path& deltaPath, const Settings& set, const Analysis& file,
-                    Result& res, const Ride* ride, Progress* progress)
+                    const PhaseShape& shape, Result& res, const Ride* ride, Progress* progress)
 {
     WavIn in;
     if (const auto error = in.open (input); ! error.empty()) return error;
@@ -238,6 +238,15 @@ std::string render (const fs::path& input, const fs::path& masterPath, const fs:
     engine.setMidSideBias ((float) (set.protect * 0.01));
     engine.setReturn (set.returnStyle);
     engine.prepare (in.rate, kBlock);
+    PhaseFilter phase;
+    const bool filtered = ! shape.flat();
+    if (filtered)
+    {
+        phase.prepare (in.rate);
+        auto response = PhaseFilter::design (shape, in.rate);
+        phase.set (response);
+        phase.reset();
+    }
 
     const bool wantDelta = ! deltaPath.empty();
     WavOut master, delta;
@@ -266,7 +275,7 @@ std::string render (const fs::path& input, const fs::path& masterPath, const fs:
 
     // The master is drawn like the file; what each stage took is kept every 5 ms,
     // at the place in the file where it was taken.
-    const int latency = engine.latency(), step = std::max (32, (int) std::lround (in.rate * 0.005));
+    const int latency = engine.latency() + (filtered ? phase.latency() : 0), step = std::max (32, (int) std::lround (in.rate * 0.005));
     const size_t steps = (size_t) (in.frames / (uint64_t) step) + 1, points = (size_t) (in.frames / (uint64_t) file.bucket) + 1;
     res = Result();
     res.bucket = file.bucket;
@@ -294,7 +303,7 @@ std::string render (const fs::path& input, const fs::path& masterPath, const fs:
         if (progress != nullptr)
         {
             if (progress->cancel) return "cancelled";
-            progress->done = in.frames ? (float) ((double) written / (double) in.frames) : 1.0f;
+            progress->done = in.frames ? progress->from + (1.0f - progress->from) * (float) ((double) written / (double) in.frames) : 1.0f;
         }
         int n = in.done < in.frames ? in.next (left.data(), right.data()) : 0;
         if (n == 0) { n = kBlock; std::fill (left.begin(), left.end(), 0.0f); std::fill (right.begin(), right.end(), 0.0f); }   // lets the end come out
@@ -304,6 +313,8 @@ std::string render (const fs::path& input, const fs::path& masterPath, const fs:
                 const float g = ride->at (in.done - (uint64_t) n + (uint64_t) i);
                 left[(size_t) i] *= g; right[(size_t) i] *= g;
             }
+
+        if (filtered) phase.process (left.data(), right.data(), n);
 
         // in small pieces, to know where each reduction falls
         for (int at = 0; at < n; at += step)
@@ -454,7 +465,7 @@ std::string timecode (double seconds)
 
 bool copies (const Analysis& a, const Settings& set, bool ridden)
 {
-    return ! ridden && std::abs (set.gain) < 1.0e-9 && (set.bits == 32 || (! a.isFloat && a.bits <= set.bits));
+    return ! ridden && set.phase == PhaseShape::off && std::abs (set.gain) < 1.0e-9 && (set.bits == 32 || (! a.isFloat && a.bits <= set.bits));
 }
 
 /** Whether this second is made of notes: most of its power, from 120 Hz to 4 kHz,
@@ -637,13 +648,74 @@ Estimate estimate (const Analysis& a, double gainDb, double ceilingDb, const Rid
     return e;
 }
 
-std::string process (const fs::path& input, const fs::path& master, const fs::path& delta, const Settings& set, const Analysis& file, Result& res, Progress* progress)
+/** Finds the phase filter of a file: read once, with its ride, for the pieces that
+    press most on the ceiling, then once more to check that it helps the whole of it. */
+static std::string choosePhase (const fs::path& input, const Settings& set, const Analysis& file, const Ride& ride, PhaseChoice& choice, Progress* progress)
 {
+    const double level = set.ceiling - set.gain;
+    if (set.phase == PhaseShape::off) { choice = {}; return {}; }
+    if (choice.strength == set.phase && std::abs (level - choice.level) <= 1.0) return {};
+    choice = { {}, 1.0, level, set.phase };
+    PhaseFinder finder (file.rate);
+    const auto over = (float) fromDb (level);
+    // The file, piece after piece, each starting where the last one still counts.
+    const auto read = [&] (const std::function<void (const float*, const float*)>& take) -> std::string
+    {
+        WavIn in;
+        if (const auto error = in.open (input); ! error.empty()) return error;
+        if (in.rate != file.rate || in.frames != file.frames) return "the file has changed since it was read: open it again";
+        const size_t length = (size_t) finder.pieceLength(), step = (size_t) finder.step(), lead = (length - step) / 2;
+        std::vector<float> left (lead, 0.0f), right (lead, 0.0f), l (kBlock), r (kBlock);
+        const auto give = [&]
+        {
+            size_t at = 0;
+            for (; at + length <= left.size(); at += step) take (left.data() + at, right.data() + at);
+            left.erase (left.begin(), left.begin() + (std::ptrdiff_t) at); right.erase (right.begin(), right.begin() + (std::ptrdiff_t) at);
+        };
+        while (in.done < in.frames)
+        {
+            const int n = in.next (l.data(), r.data());
+            if (n <= 0) break;
+            for (int i = 0; i < n; ++i)
+            {
+                const float g = ride.gain.empty() ? 1.0f : ride.at (in.done - (uint64_t) n + (uint64_t) i);
+                left.push_back (l[(size_t) i] * g); right.push_back (r[(size_t) i] * g);
+            }
+            if (left.size() >= 8 * length) give();
+            if (progress != nullptr && progress->cancel) return "cancelled";
+        }
+        left.resize (left.size() + length, 0.0f); right.resize (left.size(), 0.0f);
+        give();
+        return {};
+    };
+    if (const auto error = read ([&] (const float* l, const float* r) { finder.add (l, r, over); }); ! error.empty()) return error;
+    const auto found = finder.find (set.phase, over, [progress] (float part)
+    {
+        if (progress == nullptr) return true;
+        progress->done = part * progress->from;
+        return ! progress->cancel.load();
+    });
+    if (progress != nullptr && progress->cancel) return "cancelled";
+    if (found.shape.flat()) return {};
+    double before = 0.0, after = 0.0;
+    if (const auto error = read ([&] (const float* l, const float* r) { finder.weigh (l, r, over, found.shape, before, after); }); ! error.empty()) return error;
+    if (before > 0.0 && after < 0.95 * before) { choice.shape = found.shape; choice.pressing = after / before; }
+    return {};
+}
+
+std::string process (const fs::path& input, const fs::path& master, const fs::path& delta, const Settings& set, const Analysis& file, Result& res, Progress* progress, PhaseChoice* kept)
+{
+    PhaseChoice own;
+    auto& phase = kept != nullptr ? *kept : own;
+    if (progress != nullptr) progress->from = set.phase != PhaseShape::off && phase.strength != set.phase ? 0.25f : 0.0f;
+    const auto keep = [&] { res.shape = phase.shape; res.pressing = phase.pressing; };
     if (set.range <= 0.0)
     {
         const auto ride = plan (file, set);
-        if (const auto error = render (input, master, delta, set, file, res, &ride, progress); ! error.empty()) return error;
+        if (const auto error = choosePhase (input, set, file, ride, phase, progress); ! error.empty()) return error;
+        if (const auto error = render (input, master, delta, set, file, phase.shape, res, &ride, progress); ! error.empty()) return error;
         res.ride = ride;
+        keep();
         return {};
     }
     Ride ride;
@@ -651,8 +723,10 @@ std::string process (const fs::path& input, const fs::path& master, const fs::pa
     for (int attempt = 0; attempt < 3; ++attempt)
     {
         ride = compose (file.blocks, file.hop, set, aim);
-        if (const auto error = render (input, master, delta, set, file, res, &ride, progress); ! error.empty()) return error;
+        if (attempt == 0) if (const auto error = choosePhase (input, set, file, ride, phase, progress); ! error.empty()) return error;
+        if (const auto error = render (input, master, delta, set, file, phase.shape, res, &ride, progress); ! error.empty()) return error;
         res.ride = ride;
+        keep();
         if ((ride.up <= 0.0 && ride.down >= 0.0) || ! ride.reached || res.rangeOut <= set.range + 0.005) break;
         aim -= res.rangeOut - set.range + 0.1;
     }
@@ -744,7 +818,7 @@ std::string processAlbum (std::vector<Track>& tracks, Settings& set, double& alb
             threads.emplace_back ([&]
             {
                 for (size_t i; (i = next++) < tracks.size();)
-                    errors[i] = process (tracks[i].input, tracks[i].master, tracks[i].delta, set, *tracks[i].file, tracks[i].result, &each[i]);
+                    errors[i] = process (tracks[i].input, tracks[i].master, tracks[i].delta, set, *tracks[i].file, tracks[i].result, &each[i], &tracks[i].phase);
                 --running;
             });
         while (running > 0)
@@ -830,6 +904,7 @@ std::string describe (const std::string& fileName, const std::string& masterName
         add (", mid/side");
         if (std::abs (set.protect) >= 0.5) add (" (%s protected %s%%)", set.protect > 0 ? "side" : "mid", num (std::abs (set.protect), 0).c_str());
     }
+    if (set.phase != PhaseShape::off) add (", phase %s", set.phase == PhaseShape::gentle ? "gentle" : "full");
     if (set.lift > 0.0) add (", quiet passages raised by %s dB at most (%s%% of the way to %s LUFS, held under %s LUFS)", num (set.lift).c_str(), num (set.liftStrength, 0).c_str(), num (set.liftBelow).c_str(), num (set.liftFloor).c_str());
     if (set.range > 0.0) add (", loudness range %s LU at most", num (set.range).c_str());
     if (set.loudness < 0.0) add (", gain found for %s LUFS", num (set.loudness).c_str());
@@ -859,9 +934,14 @@ std::string describe (const std::string& fileName, const std::string& masterName
         }
     }
 
+    if (set.phase != PhaseShape::off)
+    {
+        if (r.shape.flat()) add ("  phase filter                  : none that lightens the task of the limiter on this file, nothing was moved\n\n");
+        else add ("  phase filter                  : the peaks press %s%% less on the ceiling, no level is changed at any frequency\n\n", num (100.0 * (1.0 - r.pressing), 0).c_str());
+    }
     if (r.changed <= 0.0)
-        add ("  Nothing goes over the ceiling: the master is the original%s%s.\n", rode ? " with its gain ride" : std::abs (set.gain) > 0.05 ? " with its gain" : "",
-             r.dithered ? (", dithered to " + std::to_string (set.bits) + " bits").c_str() : ", bit for bit");
+        add ("  Nothing goes over the ceiling: the master is the original%s%s%s.\n", r.shape.flat() ? "" : " with its phase filter", rode ? " with its gain ride" : std::abs (set.gain) > 0.05 ? " with its gain" : "",
+             r.dithered ? (", dithered to " + std::to_string (set.bits) + " bits").c_str() : r.shape.flat() ? ", bit for bit" : "");
     else
     {
         if (r.lufsOut > -70.0 && r.lufsDriven > -70.0) add ("  loudness taken by the limiter : %s LU\n", num (r.lufsDriven - r.lufsOut, 2).c_str());

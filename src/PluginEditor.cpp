@@ -648,6 +648,11 @@ LimiterEditor::LimiterEditor (LimiterProcessor& p)
              { "Takes each peak down with a short pulse shaped to hide under the music, and moves the level as little as it can. Where the music hides too little, a smooth gain takes a part of the work: Attack and Release are its times.",
                "Only the bands that make a peak are lowered. The rest keeps its level, and the balance between the frequencies moves with the peaks." }),
       styleLink (*p.state.getParameter ("style"), [this] (float v) { showStyle (juce::roundToInt (v)); }),
+      phase ({ "Off", "Gentle", "Full" },
+             { "Nothing is moved: what passes under the ceiling comes out as it came in, to the bit.",
+               "Ahead of the clip and the limiter, a filter found for this piece moves some frequencies by a fraction of a millisecond, so that the peaks stand less high and the limiter has less to do. No level changes at any frequency. From 500 Hz up, no two frequencies move apart by more than 0.56 ms, the lowest average threshold of hearing in a published test (Liski et al., 2021). It changes the latency: do it while stopped.",
+               "The same, with delays of up to a few milliseconds in the low end: the limiter has less still to do. These reach the published thresholds of hearing, so judge it by ear on sharp attacks." }),
+      phaseLink (*p.state.getParameter ("phase"), [this] (float v) { phase.setIndex (juce::roundToInt (v)); showPhase(); }),
       release ({ "Steady", "Short", "Fitted" },
                { "Holds the gain for as long as the sound is held, so that it does not breathe with the beats of a chord (organ, strings, choir). The steadiest, and the least loud: on a dense passage it takes about 1 to 1.5 LU more.",
                  "After a short, isolated peak the gain comes back in a few milliseconds. A held note keeps its slow release.",
@@ -739,6 +744,22 @@ LimiterEditor::LimiterEditor (LimiterProcessor& p)
     addChildComponent (release);
     release.onChange = [this] { releaseLink.setValueAsCompleteGesture ((float) release.index()); };
     releaseLink.sendInitialUpdate();
+    phase.onChange = [this] { phaseLink.setValueAsCompleteGesture ((float) phase.index()); };
+    addChildComponent (phase);
+    learnButton.setTooltip ("Press it, play the loudest passages or the whole piece, press it again: the filters are found for this music and saved with the session. Set the gain and the ceiling first.");
+    learnButton.onClick = [this]
+    {
+        if (processor.learner.state() == PhaseLearner::listening) processor.learner.finish();
+        else processor.learner.start();
+        showPhase();
+    };
+    addChildComponent (learnButton);
+    phaseStatus.setFont (font (13.5f, 400));
+    phaseStatus.setBorderSize ({ 0, 0, 0, 0 });
+    phaseStatus.setMinimumHorizontalScale (0.8f);
+    phaseStatus.setInterceptsMouseClicks (false, false);
+    addChildComponent (phaseStatus);
+    phaseLink.sendInitialUpdate();
     styleLink.sendInitialUpdate();
 
     sendLookAndFeelChange();   // the sliders made their figures before they had this look
@@ -776,7 +797,7 @@ void LimiterEditor::showAdvanced (bool on)
     const int extra = on ? kAdvanced : 0;
     advancedButton.setButtonText (on ? "Close" : "Advanced");
     for (auto* c : std::initializer_list<juce::Component*> { &lift[0].slider, &lift[1].slider, &lift[2].slider, &lift[3].slider, &clip.slider, &softness.slider,
-                                                             &spared.slider, &attack.slider, &letGo.slider, &midSide, &releaseName, &release }) c->setVisible (on);
+                                                             &spared.slider, &attack.slider, &letGo.slider, &midSide, &releaseName, &release, &phase, &learnButton, &phaseStatus }) c->setVisible (on);
     showStyle (style.index());
     const int height = getHeight() + (change ? (on ? kAdvanced : -kAdvanced) : 0);
     setResizeLimits (980, kLeast + extra, 2000, 1300 + extra);
@@ -845,6 +866,29 @@ void LimiterEditor::refresh()
     for (auto& l : lift) l.slider.setEnabled (raising);
     softness.slider.setEnabled (value ("clip") > 0.0f && value ("style") > 0.5f);
     spared.slider.setEnabled (value ("midside") > 0.5f && value ("style") > 0.5f);
+    if (processor.advanced) showPhase();
+}
+
+/** Where the phase filter stands: to be learned, being learned, or what it does for this piece. */
+void LimiterEditor::showPhase()
+{
+    const int strength = phase.index(), state = processor.learner.state();
+    juce::String text, action = "Learn";
+    if (state == PhaseLearner::listening)
+    {
+        const float heard = processor.learner.heard();
+        text = heard > 0.0f ? "Listening: " + juce::String (heard, 1) + " s near the ceiling so far. Stop when the loudest has played." : juce::String ("Listening: play the loudest passages, or the whole piece.");
+        action = "Stop";
+    }
+    else if (state == PhaseLearner::working) text = "Looking for the filters... " + juce::String (juce::roundToInt (100.0f * processor.learner.progress())) + "%";
+    else if (strength == 0) text = processor.phaseKnown (1) ? "Off. The filters of this piece are kept." : "Rebuilds the peaks ahead of the limiter, without changing any level.";
+    else if (! processor.phaseKnown (strength)) text = "To be found for this piece: press Learn and play its loudest passages.";
+    else if (const auto found = processor.phaseFound (strength); found.shape.flat()) text = "Nothing to gain on this piece: it is left as it is.";
+    else text = "The peaks press " + juce::String (juce::roundToInt (100.0 * (1.0 - found.pressing))) + "% less on the ceiling.";
+    phaseStatus.setText (text, juce::dontSendNotification);
+    phaseStatus.setColour (juce::Label::textColourId, ground().dim);
+    learnButton.setButtonText (action);
+    learnButton.setEnabled (state != PhaseLearner::working);
 }
 
 /** Each style has its own settings, in the first row and in the panel. */
@@ -863,6 +907,11 @@ void LimiterEditor::paint (juce::Graphics& g)
 {
     g.fillAll (groundColour());
     if (! processor.advanced) return;
+    g.setColour (ground().field);
+    g.fillRoundedRectangle (phaseCard.toFloat(), 10.0f);
+    g.setColour (ground().text);
+    g.setFont (font (14.5f, 600));
+    g.drawText ("Phase", phaseCard.withTrimmedLeft (kCardPad), juce::Justification::centredLeft);
     drawCard (g, cards[0], "1", "Raise quiet passages");
     drawCard (g, cards[1], "2", "Clip short peaks");
     drawCard (g, cards[2], "3", "Limiter");
@@ -891,6 +940,16 @@ void LimiterEditor::resized()
     {
         auto panel = r.removeFromBottom (kAdvanced).reduced (side, 0).withTrimmedBottom (18);
         const int gap = 12, width = panel.getWidth() - 2 * gap;
+        phaseCard = panel.removeFromTop (42);
+        panel.removeFromTop (gap);
+        {
+            auto p = phaseCard.reduced (kCardPad, 8).withTrimmedLeft (62);
+            phase.setBounds (p.removeFromLeft (226));
+            p.removeFromLeft (16);
+            learnButton.setBounds (p.removeFromRight (84));
+            p.removeFromRight (12);
+            phaseStatus.setBounds (p);
+        }
         cards[0] = panel.removeFromLeft (width * 42 / 100);
         panel.removeFromLeft (gap);
         cards[1] = panel.removeFromLeft (width * 23 / 100);

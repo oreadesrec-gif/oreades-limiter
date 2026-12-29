@@ -327,6 +327,54 @@ int selfTest()
         check (after.rangeOut <= 12.0 + 0.005 && after.rangeOut > 11.0, "with a target of 12 LU the master is within it, and not far under");
         check (after.ride.up > 3.0 && after.ride.down > -0.05 && after.ride.fastest < 5.0 && after.peakOut <= -1.0 + 0.02, "by raising the quiet passages, over seconds, under the same ceiling");
     }
+    {
+        // Peaks built by harmonics in step: a phase filter takes them apart, changes no level, and is left out where it is of no use.
+        WavOut out;
+        out.open (source, rate, 2, 32);
+        std::vector<float> l ((size_t) n), r ((size_t) n);
+        for (int i = 0; i < n; ++i)
+            for (int k = 1; k <= 24; ++k)
+            {
+                const double t = i / rate;
+                l[(size_t) i] += (float) (0.045 * std::cos (2 * kPi * 196.0 * k * t)); r[(size_t) i] += (float) (0.045 * std::cos (2 * kPi * 294.0 * k * t));
+            }
+        for (int i = 0; i < n; i += kBlock) out.write (l.data() + i, r.data() + i, std::min (kBlock, n - i));
+        out.close();
+        Settings set;
+        set.gain = 4.0;
+        Analysis file; Result plain, res[2];
+        std::string error = run (source, masterPath, deltaPath, set, file, plain, false);
+        double worst = 0.0;
+        for (int s = 0; s < 2 && error.empty(); ++s)
+        {
+            set.phase = s == 0 ? PhaseShape::gentle : PhaseShape::full;
+            error = run (source, masterPath, deltaPath, set, file, res[s], false);
+            WavIn m, d;
+            if (! error.empty() || ! m.open (masterPath).empty() || ! d.open (deltaPath).empty()) { error = "not written"; break; }
+            std::vector<float> ml (kBlock), mr (kBlock), dl (kBlock), dr (kBlock);
+            double power[2] {}, was[2] {};
+            for (int i = 0; i < n; i += kBlock)
+            {
+                const int got = m.next (ml.data(), mr.data());
+                d.next (dl.data(), dr.data());
+                for (int k = 0; k < got; ++k)
+                {
+                    if (i + k < 9600 || i + k >= n - 9600) continue;   // away from the ends
+                    const double a = ml[(size_t) k] + dl[(size_t) k], b = mr[(size_t) k] + dr[(size_t) k];
+                    power[0] += a * a; power[1] += b * b;
+                    was[0] += std::pow (l[(size_t) (i + k)], 2.0); was[1] += std::pow (r[(size_t) (i + k)], 2.0);
+                }
+            }
+            for (int c = 0; c < 2; ++c) worst = std::max (worst, std::abs (10.0 * std::log10 (power[c] / was[c]) - set.gain));
+        }
+        std::printf ("      %s left over the ceiling: gentle %.0f%%, full %.0f%%; taken by the limiter %.2f, %.2f and %.2f LU; levels within %.4f dB\n", error.c_str(), 100 * res[0].pressing, 100 * res[1].pressing,
+                     plain.lufsDriven - plain.lufsOut, res[0].lufsDriven - res[0].lufsOut, res[1].lufsDriven - res[1].lufsOut, worst);
+        check (error.empty() && plain.shape.flat() && ! res[0].shape.flat() && res[0].pressing < 0.8 && res[1].pressing < res[0].pressing && worst < 0.01
+               && res[1].lufsDriven - res[1].lufsOut < plain.lufsDriven - plain.lufsOut && res[1].peakOut <= set.ceiling + 0.02, "the phase filter leaves the limiter less to do, and changes no level");
+        set.gain = -12.0;
+        error = run (source, masterPath, fs::path(), set, file, res[0], false);
+        check (error.empty() && res[0].shape.flat() && res[0].changed == 0.0, "nothing over the ceiling: no phase filter");
+    }
     for (const auto& p : { source, masterPath, deltaPath }) { std::error_code ignored; fs::remove (p, ignored); }
     std::printf ("\n%s\n", failures ? "FAILED" : "All good");
     return failures ? 1 : 0;
@@ -346,6 +394,9 @@ void usage()
                  "  --smoothness 50     transparent style, from 0 (the level moves the least) to 100%% (what is added is the best hidden) (default 50)\n"
                  "  --attack 12         transparent style, in ms: over how long the level comes down before a peak (2 to 20, default 12)\n"
                  "  --release-time 50   transparent style, in ms: how fast the level comes back after a peak (10 to 1000, default 50)\n"
+                 "  --phase gentle      rebuilds the peaks before the limiter with a filter found for each file, that changes no level at any frequency\n"
+                 "                      but moves some of them by a fraction of a millisecond: off (default), gentle (0.56 ms from 500 Hz\n"
+                 "                      up, the lowest published threshold) or full (more effect, up to 3 ms in the low end)\n"
                  "  --selectivity 60    (selective) from 0 to 100%% (default 60)\n"
                  "  --clip 2            how much of a peak may be shaved rather than turned down, in dB (default 0)\n"
                  "  --softness 50       (selective) softness of the clip, from 0 to 100%% (default 0: hard)\n"
@@ -368,7 +419,7 @@ void usage()
                  "  --overwrite         writes over the files of a former render, instead of numbering the new ones\n"
                  "  --bits 24           of the master: 32 (float, default), 24 or 16, with triangular dither; the delta is always 32-bit float\n"
                  "  --no-delta          does not write the file of what is removed\n\n"
-                 "Writes file.master.wav and file.delta.wav (master + delta = the file with its gain and its ride),\n"
+                 "Writes file.master.wav and file.delta.wav (master + delta = the file with its gain, its ride and its phase filter),\n"
                  "or file.master 2.wav if there is already one,\n"
                  "and prints what the limiter did. Mono or stereo files, PCM or float, RF64 included.\n\n");
 }
@@ -413,6 +464,14 @@ int main_ (const std::vector<fs::path>& args)
         else if (a == "--smoothness") ok = value (0.0, 100.0, set.smoothness);
         else if (a == "--attack") ok = value (2.0, 20.0, set.attack);
         else if (a == "--release-time") ok = value (10.0, 1000.0, set.release);
+        else if (a == "--phase")
+        {
+            const auto which = word();
+            if (which == "off") set.phase = PhaseShape::off;
+            else if (which == "gentle") set.phase = PhaseShape::gentle;
+            else if (which == "full") set.phase = PhaseShape::full;
+            else ok = false;
+        }
         else if (a == "--selectivity") { ok = value (0.0, 100.0, set.selectivity); implied = true; }
         else if (a == "--clip") ok = value (0.0, 6.0, set.clip);
         else if (a == "--softness") ok = value (0.0, 100.0, set.softness);

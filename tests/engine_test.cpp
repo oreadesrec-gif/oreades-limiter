@@ -1,7 +1,9 @@
 // The engine on synthetic signals, without JUCE.
 #include "Engine.h"
+#include "Phase.h"
 #include "Loudness.h"
 #include <chrono>
+#include <complex>
 #include <cstdio>
 #include <cstring>
 #include <random>
@@ -345,6 +347,76 @@ int main (int argc, char** argv)
 
     const double sr = 48000.0;
     const int n = (int) sr * 4;
+    for (double rate : { 44100.0, 48000.0, 96000.0, 192000.0 })
+    {
+        std::printf ("\n-- phase filter, %.1f kHz\n", rate / 1000.0);
+        const int length = (int) (rate * 0.6);
+        PhaseFilter f;
+        f.prepare (rate);
+        std::mt19937 rng (5);
+        std::uniform_real_distribution<float> any (-1.0f, 1.0f);
+        Stereo x;
+        for (int i = 0; i < length; ++i) for (auto& c : x) c.push_back (0.5f * any (rng));
+        const auto through = [&] (Stereo y, int block)
+        {
+            for (int i = 0; i < length; i += block) f.process (y[0].data() + i, y[1].data() + i, std::min (block, length - i));
+            return y;
+        };
+        const auto y = through (x, 137);
+        double worst = 0.0;
+        for (int i = 0; i + f.latency() < length; ++i) for (size_t c = 0; c < 2; ++c) worst = std::max (worst, (double) std::abs (y[c][(size_t) (i + f.latency())] - x[c][(size_t) i]));
+        check (worst < 1.0e-6, "without a shape it is a plain delay, of its latency");
+
+        // Any shape, at its extremes: every level is kept, and no two frequencies move apart by more than they may.
+        double level = 0.0, low = 0.0, spread[2] {};
+        float crossed = 0.0f;
+        for (int strength : { (int) PhaseShape::gentle, (int) PhaseShape::full })
+            for (int t = 0; t < 6; ++t)
+            {
+                PhaseShape s;
+                s.strength = strength;
+                for (int v = 0; v < PhaseShape::kValues; ++v) s.values[(size_t) v] = t == 0 ? (v % 2 ? 1.0f : -1.0f) : any (rng) > 0 ? 1.0f : -1.0f;
+                auto r = PhaseFilter::design (s, rate);
+                f.set (r); f.reset();
+                Stereo click;
+                for (auto& c : click) c.assign ((size_t) length, 0.0f);
+                click[0][0] = 1.0f;
+                const auto h = through (click, 512);
+                double least = 1.0, most = -1.0;
+                for (double hz = 25.0; hz < 19000.0; hz *= 1.09)
+                {
+                    const auto at = [&] (double w)
+                    {
+                        std::complex<double> sum;
+                        for (int i = 0; i < 2 * f.latency() && i < length; ++i) sum += (double) h[0][(size_t) i] * std::polar (1.0, -2.0 * kPi * w * (i - f.latency()) / rate);
+                        return sum;
+                    };
+                    const auto a = at (hz), b = at (hz + 0.5);
+                    (hz < 100.0 ? low : level) = std::max (hz < 100.0 ? low : level, std::abs (dB (std::abs (a))));
+                    const double delay = -std::arg (b / a) / (2.0 * kPi * 0.5);
+                    if (hz >= 500.0 && hz <= 4000.0) { least = std::min (least, delay); most = std::max (most, delay); }
+                }
+                auto& widest = spread[strength - 1];
+                widest = std::max (widest, most - least);
+                for (float v : h[1]) crossed = std::max (crossed, std::abs (v));
+            }
+        std::printf ("      levels within %.4f dB (%.3f dB under 100 Hz); 500 Hz to 4 kHz apart by %.2f ms at most, and %.2f ms\n", level, low, spread[0] * 1000.0, spread[1] * 1000.0);
+        check (level < 0.02 && low < 0.2 && crossed < 1.0e-6f, "it changes no level, and mixes no channel into the other");
+        check (spread[0] < 0.00058 && spread[1] < 0.0034, "and moves no frequency further than it says");
+
+        // From one shape to another while a note is held: no jump.
+        f.prepare (rate);
+        Stereo note;
+        for (int i = 0; i < length; ++i) for (auto& c : note) c.push_back (0.5f * (float) std::sin (2.0 * kPi * 440.0 * i / rate));
+        double step = 0.0;
+        for (int i = 0; i < length; i += 256)
+        {
+            if (i / 256 == (int) (length / 512)) { PhaseShape s; s.strength = PhaseShape::full; s.values.fill (0.5f); auto r = PhaseFilter::design (s, rate); f.set (r); }
+            f.process (note[0].data() + i, note[1].data() + i, std::min (256, length - i));
+        }
+        for (int i = f.latency() + 300; i + 1 < length; ++i) step = std::max (step, (double) std::abs (note[0][(size_t) i + 1] - note[0][(size_t) i]));
+        check (step < 1.5 * 0.5 * 2.0 * kPi * 440.0 / rate, "a new shape comes in without a jump");
+    }
     {
         std::printf ("\n-- selectivity\n");
         Stereo two;

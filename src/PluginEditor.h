@@ -143,7 +143,7 @@ private:
         std::unique_ptr<Attachment> link;
     };
 
-    static constexpr int kAdvanced = 138, kControls = 114, kLeast = 640, kUsual = 800;
+    static constexpr int kAdvanced = 192, kControls = 114, kLeast = 640, kUsual = 800;
 
     LimiterProcessor& processor;
     LimiterLook skyLook { true }, groundLook { false };
@@ -169,6 +169,12 @@ private:
 
     // the advanced panel: three groups, in the order of the signal
     std::array<juce::Rectangle<int>, 3> cards;
+    juce::Rectangle<int> phaseCard;           // over them, on one line
+    Choices phase;
+    juce::ParameterAttachment phaseLink;
+    juce::TextButton learnButton { "Learn" };
+    juce::Label phaseStatus;
+    void showPhase();
     std::array<Fine, 4> lift;                 // under, strength, room, ahead
     Fine clip, softness, spared, attack, letGo;
     juce::ToggleButton midSide;

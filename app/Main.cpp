@@ -39,7 +39,7 @@ private:
                 setName (project == juce::File() ? name : project.getFileNameWithoutExtension() + (content->hasUnsavedChanges() ? "* - " : " - ") + name);
             };
             setResizable (true, true);
-            setResizeLimits (1240, 780, 4000, 3000);
+            setResizeLimits (1240, 820, 4000, 3000);
             centreWithSize (getWidth(), getHeight());
             setVisible (true);
         }

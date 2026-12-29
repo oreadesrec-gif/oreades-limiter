@@ -2,6 +2,8 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "Engine.h"
 #include "Loudness.h"
+#include "Phase.h"
+#include "PhaseLearner.h"
 #include "Rider.h"
 #include "Trace.h"
 
@@ -15,7 +17,7 @@ public:
 
     void prepareToPlay (double, int) override;
     void releaseResources() override {}
-    void reset() override { engine.reset(); rider.reset(); for (auto& r : rawDelay) r.clear(); }
+    void reset() override { engine.reset(); rider.reset(); phase.reset(); for (auto& r : rawDelay) r.clear(); }
     bool isBusesLayoutSupported (const BusesLayout&) const override;
     void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
 
@@ -67,19 +69,31 @@ public:
     void loadPreset (const juce::File&);
     bool savePreset (const juce::File&) const;
 
-    /** Switches the rider and tells the host the new latency. Message thread, or while nothing plays. */
-    void applyRider();
+    /** What comes before the limiter, the rider and the phase filter: switches it as the settings
+        say, and tells the host the new latency. Message thread, or while nothing plays. */
+    void applyAhead();
+
+    /** The phase filters are found for each piece, by listening to it, and saved with the session,
+        one for each strength. Message thread. */
+    PhaseLearner learner;
+    bool phaseKnown (int strength) const;                    // whether the piece has been listened to
+    PhaseLearner::Found phaseFound (int strength) const;
+    void takeLearned();                                      // what the learner has just found goes into the session
     bool riding() const noexcept { return riderOn; }
 
 private:
-    std::atomic<float> *gain, *ceiling, *style, *smoothness, *attack, *release, *selectivity, *clip, *clipSoftness, *midSide, *midSideBias, *returnStyle, *liftOn, *liftMost, *liftBelow, *liftStrength, *liftFloor, *liftAhead, *bypass;
+    std::atomic<float> *gain, *ceiling, *style, *smoothness, *attack, *release, *selectivity, *clip, *clipSoftness, *midSide, *midSideBias, *returnStyle, *phaseStrength, *liftOn, *liftMost, *liftBelow, *liftStrength, *liftFloor, *liftAhead, *bypass;
     void setParameter (const juce::String& id, float value);
     juce::ValueTree other;
     void parameterChanged (const juce::String&, float) override { triggerAsyncUpdate(); }
-    void handleAsyncUpdate() override { applyRider(); }
+    void handleAsyncUpdate() override;
+    std::atomic<bool> learned { false };
+    limiter::PhaseFilter phase;
+    limiter::PhaseShape phaseShape;  // the one in use
+    std::atomic<bool> phaseOn { false };
     std::atomic<bool> riderOn { false };
     float riderAhead = 0.0f;
-    limiter::Ring rawDelay[2];      // the input without the ride, brought to the output of the limiter
+    limiter::Ring rawDelay[2];      // the input without the ride and the phase filter, brought to the output of the limiter
     int rawPos = 0;
     juce::AudioBuffer<float> raw;
     float masterTrim = 1.0f, originalTrim = 1.0f;

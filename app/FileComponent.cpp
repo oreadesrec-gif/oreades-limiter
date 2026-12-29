@@ -1055,7 +1055,7 @@ FileComponent::FileComponent (bool withAudio) : audioWanted (withAudio)
           [] (double v) { return std::abs (v) < 0.5 ? juce::String ("Neutral") : juce::String (v > 0.0 ? "Side " : "Mid ") + juce::String (juce::roundToInt (std::abs (v))) + "%"; });
     fine (range, 6.0, 30.0, 20.0, 104, "The loudness range (EBU Tech 3342) the master must stay within. The whole file is read first, then a slow gain ride is applied before the limiter, and the result is measured.",
           [] (double v) { return "within " + juce::String (juce::roundToInt (v)) + " LU"; });
-    for (auto* l : { &releaseName, &selectivityName, &smoothnessName })
+    for (auto* l : { &releaseName, &selectivityName, &smoothnessName, &phaseName })
     {
         l->setFont (font (13.5f, 500));
         l->setBorderSize ({ 0, 0, 0, 0 });
@@ -1065,6 +1065,9 @@ FileComponent::FileComponent (bool withAudio) : audioWanted (withAudio)
     smoothnessName.setText ("Smoothness", juce::dontSendNotification);
     style.onChange = [this] { settingsChanged(); };
     addAndMakeVisible (style);
+    phaseName.setText ("Phase", juce::dontSendNotification);
+    phase.onChange = [this] { settingsChanged(); };
+    addAndMakeVisible (phase);
     selectivityName.setText ("Selectivity", juce::dontSendNotification);
     releaseName.setText ("Release", juce::dontSendNotification);
     release.setIndex (1);
@@ -1223,6 +1226,7 @@ Settings FileComponent::settings() const
     s.smoothness = smoothness.getValue();
     s.attack = attack.getValue();
     s.release = letGo.getValue();
+    s.phase = phase.index();
     s.selectivity = selectivity.getValue();
     s.softness = softness.getValue();
     s.returnStyle = release.index();
@@ -1306,7 +1310,8 @@ void FileComponent::settingsChanged()
     wave.setSelective (bands);
     list.setSelective (bands);
     for (auto* c : std::initializer_list<juce::Component*> { &smoothness, &smoothnessName, &attack, &letGo }) c->setVisible (! bands);
-    for (auto* c : std::initializer_list<juce::Component*> { &selectivity, &selectivityName, &release, &releaseName, &midSide, &spared }) c->setVisible (bands);
+    for (auto* c : std::initializer_list<juce::Component*> { &selectivity, &selectivityName, &release, &releaseName, &midSide, &spared, &softness }) c->setVisible (bands);
+    if (bands != laidForBands) { laidForBands = bands; resized(); }
     range.setEnabled (rangeOn.getToggleState());
     rangeFrom.setEnabled (rangeOn.getToggleState());
     rangeFrom.setAlpha (rangeOn.getToggleState() ? 1.0f : 0.4f);
@@ -1789,6 +1794,14 @@ void FileComponent::poll()
             text = "Gain found: " + juce::String (done->settings.gain, 1) + " dB, for " + juce::String (album, 1) + " LUFS. " + text;
             if (std::abs (album - done->settings.loudness) > 0.15) text = "The loudness wanted is NOT reached: " + juce::String (album, 1) + " LUFS with " + juce::String (done->settings.gain, 1) + " dB, the end of the range.";
         }
+        if (done->settings.phase != limiter::PhaseShape::off)
+        {
+            double least = 1.0, most = 0.0;   // left over the ceiling: a flat shape leaves it all
+            for (const auto& it : items) { least = juce::jmin (least, it.result->pressing); most = juce::jmax (most, it.result->pressing); }
+            const auto less = [] (double left) { return juce::String (juce::roundToInt (100.0 * (1.0 - left))); };
+            text = (least >= 1.0 ? juce::String ("Phase filter: nothing to gain here, none was used. ")
+                                 : "Phase filter: the peaks press " + (less (least) == less (most) ? less (least) : less (most) + " to " + less (least)) + "% less on the ceiling. ") + text;
+        }
         if (! inRange) text = "The loudness range target is NOT reached: gain moves this slow cannot do it on " + juce::String (items.size() == 1 ? "this file." : "every file.");
         status.setText (text, juce::dontSendNotification);
         if (moved) settingsChanged();   // the masters are there, but no longer what the window shows
@@ -1818,6 +1831,7 @@ std::unique_ptr<juce::XmlElement> FileComponent::state (const juce::File& from) 
     set->setAttribute ("rangeFrom", rangeFrom.index());
     set->setAttribute ("style", style.index());
     set->setAttribute ("release", release.index());
+    set->setAttribute ("phase", phase.index());
     set->setAttribute ("midSide", midSide.getToggleState());
     auto* out = xml->createNewChildElement ("output");
     out->setAttribute ("bits", bits);
@@ -1845,6 +1859,7 @@ void FileComponent::restore (const juce::XmlElement& xml)
         rangeFrom.setIndex (juce::jlimit (0, 2, set->getIntAttribute ("rangeFrom")));
         style.setIndex (juce::jlimit (0, 1, set->getIntAttribute ("style")));   // a project from before the transparent style opens in it
         release.setIndex (juce::jlimit (0, 2, set->getIntAttribute ("release", 1)));
+        phase.setIndex (juce::jlimit (0, 2, set->getIntAttribute ("phase")));
         midSide.setToggleState (set->getBoolAttribute ("midSide"), juce::dontSendNotification);
     }
     const auto* out = xml.getChildByName ("output");
@@ -2164,8 +2179,13 @@ void FileComponent::resized()
         auto a = cards[1].reduced (12, 10);
         gainBy.setBounds (a.removeFromTop (26));
         a.removeFromTop (6);
-        gainKnob.setBounds (a.removeFromTop (juce::jmin (90, a.getHeight() - 52)).reduced (2, 0));
-        a.removeFromTop (juce::jlimit (2, 14, a.getHeight() - 50));
+        const int rows = style.index() == limiter::Engine::selective ? 78 : 52;   // the softness is for that style alone
+        gainKnob.setBounds (a.removeFromTop (juce::jmin (90, a.getHeight() - rows - 2)).reduced (2, 0));
+        a.removeFromTop (juce::jlimit (2, 14, a.getHeight() - rows));
+        auto first = a.removeFromTop (25);
+        phaseName.setBounds (first.removeFromLeft (62));
+        phase.setBounds (first);
+        a.removeFromTop (3);
         clip.setBounds (a.removeFromTop (24));
         a.removeFromTop (2);
         softness.setBounds (a.removeFromTop (24));

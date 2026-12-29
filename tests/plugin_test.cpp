@@ -114,7 +114,7 @@ int main (int argc, char** argv)
             picture ("-advanced");
             const auto size = editor->getLocalBounds();
             editor->setMorning (false);
-            editor->setSize (980, 640 + 138);   // as small as it goes
+            editor->setSize (980, 640 + 192);   // as small as it goes
             picture ("-small");
             editor->showAdvanced (false);
             set ("lift", 0.0f); set ("clip", 0.0f);
@@ -350,6 +350,83 @@ int main (int argc, char** argv)
         check (std::abs (gainOver (18.0, 21.0) - 6.0) < 0.1, "the quiet passage is raised");
         check (moved == 0, "the loud passages come out bit for bit: the gain is back down before they start");
         check (notDry == 0, "the original is the input, not the input once raised");
+    }
+
+    {
+        // The phase filter: found by listening, away from the audio thread, then at work, saved, and never on the original.
+        LimiterProcessor live;
+        live.setRateAndBufferSizeDetails (rate, 512);
+        const auto put = [] (LimiterProcessor& x, const char* id, float v) { auto* y = x.state.getParameter (id); y->setValueNotifyingHost (y->convertTo0to1 (v)); };
+        put (live, "gain", 4.0f);
+        live.prepareToPlay (rate, 512);
+        const int plain = live.getLatencySamples();
+        const int total = (int) rate * 6 / 512 * 512;
+        std::vector<float> in[2];
+        for (int i = 0; i < total; ++i)
+        {
+            float l = 0, r = 0;
+            for (int k = 1; k <= 24; ++k)
+            {
+                l += 0.045f * (float) std::cos (juce::MathConstants<double>::twoPi * 196.0 * k * i / rate);
+                r += 0.045f * (float) std::cos (juce::MathConstants<double>::twoPi * 294.0 * k * i / rate);
+            }
+            in[0].push_back (l); in[1].push_back (r);
+        }
+        const auto play = [&] (LimiterProcessor& x)
+        {
+            std::vector<float> out;
+            for (int i = 0; i < total; i += 512)
+            {
+                for (int c = 0; c < 2; ++c) b.copyFrom (c, 0, in[c].data() + i, 512);
+                if (i == total / 512 / 3 * 512) x.trace.forget();   // from here on, neither the start nor the change of filter
+                x.processBlock (b, midi);
+                out.insert (out.end(), b.getReadPointer (0), b.getReadPointer (0) + 512);
+                if (x.learner.state() == PhaseLearner::listening) juce::Thread::sleep (1);
+            }
+            return out;
+        };
+        const auto strongest = [&] (LimiterProcessor& x) { play (x); return x.trace.mostLimiter.load(); };
+        const float before = strongest (live);
+        put (live, "phase", 1.0f);
+        live.applyAhead();
+        const int latency = live.getLatencySamples();
+        check (! live.phaseKnown (1) && latency > plain && latency < plain + 0.06 * rate, "the phase filter adds its latency, and is to be learned");
+        live.learner.start();
+        play (live);
+        live.learner.finish();
+        for (int i = 0; i < 2000 && live.learner.state() != PhaseLearner::idle; ++i) juce::Thread::sleep (10);
+        live.takeLearned();
+        live.applyAhead();
+        const auto gentle = live.phaseFound (1), full = live.phaseFound (2);
+        const float after = strongest (live);
+        std::printf ("      left over the ceiling: gentle %.0f%%, full %.0f%%; deepest reduction %.2f dB, then %.2f dB; latency %.0f ms more\n", 100 * gentle.pressing, 100 * full.pressing, before, after, 1000.0 * (latency - plain) / rate);
+        check (live.phaseKnown (1) && live.phaseKnown (2) && ! gentle.shape.flat() && gentle.pressing < 0.8 && full.pressing <= gentle.pressing + 0.02 && live.getLatencySamples() == latency && after < 0.7f * before,
+               "once learned, it leaves the limiter less to do, and the latency does not move");
+        live.listen = LimiterProcessor::original;
+        live.reset();
+        const auto dry = play (live);
+        long notDry = 0;
+        for (int i = 0; i + latency < total; ++i) notDry += dry[(size_t) (i + latency)] != in[0][(size_t) i];
+        check (notDry == 0, "the original is the input, not the input once filtered");
+        live.listen = LimiterProcessor::master;
+
+        juce::MemoryBlock kept;
+        live.getStateInformation (kept);
+        LimiterProcessor back;
+        back.setRateAndBufferSizeDetails (rate, 512);
+        back.setStateInformation (kept.getData(), (int) kept.getSize());
+        back.prepareToPlay (rate, 512);
+        live.prepareToPlay (rate, 512);
+        check (back.phaseFound (1).shape == gentle.shape && back.phaseFound (2).shape == full.shape && back.getLatencySamples() == latency && play (back) == play (live), "the filters are saved with the session, and sound the same once it is opened again");
+        back.switchSlot();
+        check (back.phaseFound (1).shape == gentle.shape, "A and B are for the same piece: both have its filters");
+        auto xml = juce::AudioProcessor::getXmlFromBinary (kept.getData(), (int) kept.getSize());
+        xml->removeAttribute ("phaseGentle"); xml->removeAttribute ("phaseFull");
+        if (auto* e = xml->getChildByAttribute ("id", "phase")) xml->removeChildElement (e, true);
+        juce::MemoryBlock old;
+        juce::AudioProcessor::copyXmlToBinary (*xml, old);
+        back.setStateInformation (old.getData(), (int) old.getSize());
+        check (back.state.getRawParameterValue ("phase")->load() < 0.5f && ! back.phaseKnown (1) && back.getLatencySamples() == plain, "a session from before it opens without it, at its former latency");
     }
 
     base.reset();

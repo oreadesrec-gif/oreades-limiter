@@ -80,6 +80,25 @@ int main (int argc, char** argv)
         juce::FileOutputStream stream (f);
         juce::PNGImageFormat().writeImageToStream (window.createComponentSnapshot (window.getLocalBounds(), true, 1.5f), stream);
     };
+    {
+        const auto plain = result->lufsOut;
+        for (int strength = 1; strength <= 2; ++strength)
+        {
+            window.setPhase (strength);
+            window.process();
+            wait();
+            const auto* r = window.lastResult();
+            std::printf ("      phase %d: %.0f%% left over the ceiling, %.2f LUFS (%.2f without)\n", strength, r != nullptr ? 100.0 * r->pressing : -1.0, r != nullptr ? r->lufsOut : 0.0, plain);
+            check (r != nullptr && r->peakOut <= -1.0 + 0.02 && r->shape.flat() == (r->pressing >= 1.0) && r->pressing > 0.0 && r->pressing <= 1.0 && std::abs (r->lufsOut - plain) < 0.5, "with the phase filter the ceiling holds, at the same loudness");
+            window.masterFile().withFileExtension ("txt").deleteFile();
+            window.masterFile().deleteFile();
+            if (strength == 2) picture ("-phase.png");
+        }
+        window.setPhase (0);
+        window.process();
+        wait();
+        result = window.lastResult();
+    }
     window.setMorning (true);
     picture ("-morning.png");
     window.setMorning (false);
@@ -269,7 +288,7 @@ int main (int argc, char** argv)
     window.chooseTrack (1);
     check (window.audio().hasMaster(), "choosing a track brings its master to the player");
     picture ("-album.png");
-    window.setSize (1240, 780);   // as small as it goes
+    window.setSize (1240, 820);   // as small as it goes
     picture ("-small.png");
 
     // --- delivery, and the project
@@ -334,16 +353,16 @@ int main (int argc, char** argv)
         waitFor();
         check (again.size() == 2 && again.item (1).file == second && again.hasUnsavedChanges(), "a file that has changed since is noticed");
         const auto text = project.loadFileAsString();
-        project.replaceWithText (text.replace ("style=\"0\"", "style=\"1\"").replace ("smoothness=\"50.0\"", "smoothness=\"30.0\"").replace ("attackMs=\"12.0\"", "attackMs=\"5.0\"").replace ("releaseMs=\"50.0\"", "releaseMs=\"250.0\""));
+        project.replaceWithText (text.replace ("style=\"0\"", "style=\"1\"").replace ("smoothness=\"50.0\"", "smoothness=\"30.0\"").replace ("attackMs=\"12.0\"", "attackMs=\"5.0\"").replace ("releaseMs=\"50.0\"", "releaseMs=\"250.0\"").replace ("phase=\"0\"", "phase=\"2\""));
         again.openProject (project);
         waitFor();
-        const bool chosen = again.settings().style == 1 && again.settings().smoothness == 30.0 && again.settings().attack == 5.0 && again.settings().release == 250.0;
-        again.setSize (1320, 900);
+        const bool chosen = again.settings().style == 1 && again.settings().smoothness == 30.0 && again.settings().attack == 5.0 && again.settings().release == 250.0 && again.settings().phase == 2;
+        again.setSize (argc > 1 ? 1240 : 1320, argc > 1 ? 820 : 900);
         if (argc > 1) { juce::File f (juce::File::getCurrentWorkingDirectory().getChildFile (juce::String (argv[1]) + "-selective.png")); f.deleteFile(); juce::FileOutputStream s (f); juce::PNGImageFormat().writeImageToStream (again.createComponentSnapshot (again.getLocalBounds(), true, 1.5f), s); }
-        project.replaceWithText (text.replace ("style=\"0\" ", "").replace ("smoothness=\"50.0\" ", "").replace ("attackMs=\"12.0\" ", "").replace ("releaseMs=\"50.0\" ", ""));
+        project.replaceWithText (text.replace ("style=\"0\" ", "").replace ("smoothness=\"50.0\" ", "").replace ("attackMs=\"12.0\" ", "").replace ("releaseMs=\"50.0\" ", "").replace ("phase=\"0\" ", ""));
         again.openProject (project);
         waitFor();
-        check (chosen && again.settings().style == 0 && again.settings().smoothness == 50.0 && again.settings().attack == 12.0 && again.settings().release == 50.0, "the style is kept in the project, and one from before opens in the transparent style");
+        check (chosen && again.settings().style == 0 && again.settings().smoothness == 50.0 && again.settings().attack == 12.0 && again.settings().release == 50.0 && again.settings().phase == 0, "the style is kept in the project, and one from before opens in the transparent style");
         project.replaceWithText ("not a project");
         check (! again.openProject (project) && again.size() == 2, "a damaged project is refused, and the work in progress stays");
         again.open (juce::Array<juce::File>());

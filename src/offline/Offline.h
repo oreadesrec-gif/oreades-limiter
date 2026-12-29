@@ -1,5 +1,6 @@
 #pragma once
 #include "../Loudness.h"
+#include "../Phase.h"
 #include "WavFile.h"
 #include <atomic>
 
@@ -13,6 +14,7 @@ struct Settings
     int style = 0;                                               // an Engine::Style: transparent, or selective, to which selectivity, returnStyle, midSide and protect belong
     double smoothness = 50.0;                                    // transparent: 0 to 100 %, how far under the masking threshold of the music what the limiter adds stays
     double attack = 12.0, release = 50.0;                        // transparent, ms: over how long the level comes down before a peak, and how fast it comes back
+    int phase = 0;                                               // a PhaseShape::Strength: the filter that rebuilds the peaks ahead of the limiter, found for each file
     double range = 0.0, rangeFromQuiet = 1.0, rangeTime = 6.0;   // loudness range wanted (0: as it is), share taken by raising the quiet, seconds a move takes
     double lift = 0.0, liftBelow = -28.0, liftStrength = 50.0, liftFloor = -55.0, liftTime = 6.0;   // raising the quiet passages: dB at most (0: off), LUFS under which it starts, % of the distance, LUFS under which the gain is only held, seconds a move takes
     double loudness = 0.0;   // integrated loudness wanted, LUFS, all the files taken together (0: the gain is used as it is)
@@ -92,6 +94,9 @@ struct Result
     bool dithered = false;      // false: every sample is written as it was worked out, or as it was in the file
     double speed = 0.0;         // times real time
 
+    PhaseShape shape;           // the phase filter found for this file, flat if there is nothing to gain
+    double pressing = 1.0;      // what is left over the ceiling once it is through, as a part of what there was
+
     Ride ride;
     std::vector<double> blocks;                      // K-weighted power of each tenth of a second of the master
     std::vector<Event> events;
@@ -102,10 +107,14 @@ struct Result
     std::vector<float> clipCurve, bandCurve, wideCurve;   // dB
 };
 
+/** The phase filter of a file, and what it was found for. */
+struct PhaseChoice { PhaseShape shape; double pressing = 1.0, level = 0.0; int strength = -1; };   // level: the ceiling over the gain, dB
+
 /** Shared with the thread that does the work. */
 struct Progress
 {
     std::atomic<float> done { 0.0f };    // 0..1
+    float from = 0.0f;                   // where the rendering starts, after what comes before it
     std::atomic<bool> cancel { false };
 };
 
@@ -137,8 +146,9 @@ struct Quiet { double below = -28.0, floor = -55.0; };
 Quiet quietOf (const std::vector<const Analysis*>&);
 
 /** Renders the file. `delta` may be empty. With a loudness range to reach, the
-    ride is worked out first, and again if the master, once measured, is still over. */
-std::string process (const fs::path& input, const fs::path& master, const fs::path& delta, const Settings&, const Analysis&, Result&, Progress* = nullptr);
+    ride is worked out first, and again if the master, once measured, is still over.
+    A phase filter already found for this file, at nearly this gain, is used again. */
+std::string process (const fs::path& input, const fs::path& master, const fs::path& delta, const Settings&, const Analysis&, Result&, Progress* = nullptr, PhaseChoice* = nullptr);
 
 /** One file of an album. */
 struct Track
@@ -146,6 +156,7 @@ struct Track
     fs::path input, master, delta, report;   // `delta` may be empty
     const Analysis* file = nullptr;
     Result result;
+    PhaseChoice phase;                       // kept from one try to the next while a loudness is looked for
 };
 
 /** Names what will be written for each file: next to it, or in `folder`. Nothing
