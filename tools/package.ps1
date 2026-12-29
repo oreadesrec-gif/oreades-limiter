@@ -16,5 +16,7 @@ $in = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid())
 New-Item -ItemType Directory $in | Out-Null
 Copy-Item -LiteralPath $Plugin, $Program -Destination $in -Recurse
 Copy-Item "$PSScriptRoot\Install Oreades.bat", "$PSScriptRoot\Update Oreades.bat", "$PSScriptRoot\update.ps1", "$To\version.txt", "$root\assets\Figtree-LICENSE.txt" $in
-Compress-Archive "$in\*" "$To\Oreades-Limiter-Windows.zip"
+# not Compress-Archive, which writes the names of folders in a way that only Windows reads
+& "$env:SystemRoot\System32\tar.exe" -a -c -f "$(Resolve-Path $To)\Oreades-Limiter-Windows.zip" -C $in (Get-ChildItem $in -Name)
+if ($LASTEXITCODE -ne 0) { throw 'The .zip could not be made' }
 Remove-Item $in -Recurse

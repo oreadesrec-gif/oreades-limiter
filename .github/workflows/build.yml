@@ -78,14 +78,13 @@ jobs:
             Built with JUCE 8 and the Steinberg VST3 SDK. The source code of this version is attached below.
         run: |
           version=$(tr -d '\r\n' < published/version.txt)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
           if gh release view "v$version" > /dev/null 2>&1; then echo "Version $version is already published."; exit 0; fi
           gh release create "v$version" published/* --target "$GITHUB_SHA" --title "Oreades Limiter $version" --latest --notes "$NOTES"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
 
-  # What was published, taken by the real .bat from the real page.
+  # What people get today, taken by the real .bat from the real page.
   published:
     needs: publish
-    if: needs.publish.outputs.version != ''
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -94,10 +93,11 @@ jobs:
           VERSION: ${{ needs.publish.outputs.version }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $app = "$env:LOCALAPPDATA\Programs\Oreades"
-          $vst3 = "$env:CommonProgramFiles\VST3\Oreades Limiter.vst3"
+          # not $app and $vst3, which the one line sets too: it runs in this same scope
+          $here = "$env:LOCALAPPDATA\Programs\Oreades"
+          $there = "$env:CommonProgramFiles\VST3\Oreades Limiter.vst3"
           function Check ($what) {
-            if ((Get-Content "$app\version.txt") -ne $env:VERSION -or -not (Test-Path "$app\Oreades File Limiter.exe") -or -not (Test-Path "$vst3\Contents\x86_64-win\Oreades Limiter.vst3")) { throw "FAIL  $what" }
+            if ((Get-Content "$here\version.txt") -ne $env:VERSION -or -not (Test-Path "$here\Oreades File Limiter.exe") -or -not (Test-Path "$there\Contents\x86_64-win\Oreades Limiter.vst3")) { throw "FAIL  $what" }
             "ok    $what"
           }
           $env:Path = "$env:SystemRoot\System32;$env:SystemRoot"
@@ -105,6 +105,6 @@ jobs:
           Start-Process -Wait -FilePath "$([Environment]::GetFolderPath('Desktop'))\Update Oreades.bat" -RedirectStandardInput "$env:SystemRoot\win.ini" -RedirectStandardOutput "$env:RUNNER_TEMP\said.txt"
           Get-Content "$env:RUNNER_TEMP\said.txt"
           Check 'Update Oreades.bat installs the published version'
-          Remove-Item $app, $vst3 -Recurse -Force
+          Remove-Item $here, $there -Recurse -Force
           irm https://raw.githubusercontent.com/oreadesrec-gif/oreades-limiter/${{ github.ref_name }}/tools/update.ps1 | iex
           Check 'and so does the one line'
