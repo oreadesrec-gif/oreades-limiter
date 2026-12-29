@@ -1,27 +1,26 @@
 # Installs or updates the Oreades Limiter plugin and the Oreades File Limiter
-# application, from the last build that passed its tests. In PowerShell:
+# application, from the last version published on GitHub. No account is needed.
+# In PowerShell:
 #
 #   irm https://raw.githubusercontent.com/oreadesrec-gif/oreades-limiter/claude/friendly-knuth-uwfhrt/tools/update.ps1 | iex
 #
-# The first time, it asks to install the GitHub command-line tool and to sign in:
-# GitHub only gives builds to people who are signed in.
-#
-# With -From, installs what is in that folder instead, without GitHub: this is
-# what "Install Oreades.bat" does with the files that come with it.
+# With -From, installs what is in that folder instead, without any download: this
+# is what "Install Oreades.bat" does with the files that come with it.
 param (
     [string] $Vst3 = (Join-Path $(if ($env:CommonProgramW6432) { $env:CommonProgramW6432 } else { $env:CommonProgramFiles }) 'VST3'),
     [string] $App = (Join-Path $env:LOCALAPPDATA 'Programs\Oreades'),
     [string] $From = '',
+    [string] $Site = 'https://github.com/oreadesrec-gif/oreades-limiter/releases/latest/download',
     [switch] $Force
 )
 
 & {
     $ErrorActionPreference = 'Stop'
     $ProgressPreference = 'SilentlyContinue'
-    $repo = 'oreadesrec-gif/oreades-limiter'
     $plugin = Join-Path $Vst3 'Oreades Limiter.vst3'
     $program = Join-Path $App 'Oreades File Limiter.exe'
-    $mark = Join-Path $App 'build.txt'
+    $mark = Join-Path $App 'version.txt'
+    $temp = Join-Path ([IO.Path]::GetTempPath()) ('oreades-' + [guid]::NewGuid())
 
     # Puts the new one in place of the old one, or leaves the old one as it was.
     function Swap ([string] $new, [string] $place) {
@@ -41,68 +40,44 @@ param (
         if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Recurse -Force -ErrorAction SilentlyContinue }
     }
 
-    $id = ''
-    if (-not $From) {
-        # --- the GitHub tool, and who is asking
-        $gh = (Get-Command gh -ErrorAction SilentlyContinue).Source
-        $usual = Join-Path $env:ProgramFiles 'GitHub CLI\gh.exe'
-        if (-not $gh -and (Test-Path $usual)) { $gh = $usual }
-        if (-not $gh) {
-            if ((Read-Host 'The GitHub command-line tool is needed to download the builds. Install it now? (y/n)') -notmatch '^[yo]') { throw 'Nothing was changed.' }
-            if (-not (Get-Command winget -ErrorAction SilentlyContinue)) { throw 'Windows cannot install it by itself here. Get it from https://cli.github.com, then try again.' }
-            winget install --id GitHub.cli --exact --source winget
-            if (-not (Test-Path $usual)) { throw 'The GitHub tool was not installed. Get it from https://cli.github.com, then try again.' }
-            $gh = $usual
-        }
-        cmd /c "`"$gh`" auth status >nul 2>&1"
-        if ($LASTEXITCODE -ne 0) {
-            Write-Host 'Sign in to GitHub in the page that opens (only this once).'
-            & $gh auth login --hostname github.com --git-protocol ssh --skip-ssh-key --web   # with https it would look for git, which may not be there
-            if ($LASTEXITCODE -ne 0) { throw 'Not signed in to GitHub. Nothing was changed.' }
-        }
-
-        # --- the last build that passed
-        $json = & $gh run list --repo $repo --workflow build.yml --status success --event push --limit 1 --json 'databaseId,displayTitle'
-        if ($LASTEXITCODE -ne 0) { throw 'GitHub did not answer. Nothing was changed.' }
-        $run = @($json | ConvertFrom-Json)[0]
-        if (-not $run) { throw 'No build was found. Nothing was changed.' }
-        $id = [string] $run.databaseId
-        Write-Host "Last version: $($run.displayTitle)"
-        if (-not $Force -and (Test-Path $mark) -and (Get-Content $mark -TotalCount 1) -eq $id -and (Test-Path $plugin) -and (Test-Path $program)) {
-            Write-Host 'Already up to date.' -ForegroundColor Green
-            return
-        }
+    function Get-Published ([string] $name) {
+        $to = Join-Path $temp $name
+        Invoke-WebRequest -UseBasicParsing -Uri "$Site/$name" -OutFile $to
+        $to
     }
-    $running = Get-Process 'Oreades File Limiter' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $program }
-    if ($running) { throw 'Oreades File Limiter is open. Close it, then try again. Nothing was changed.' }
 
-    $temp = Join-Path ([IO.Path]::GetTempPath()) ('oreades-' + [guid]::NewGuid())
     try {
+        New-Item -ItemType Directory -Force $temp | Out-Null
+        if (-not $From) {
+            [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+            try { $last = Get-Content (Get-Published 'version.txt') -TotalCount 1 }
+            catch { throw "The last version could not be looked up: $($_.Exception.Message) Check the internet connection, then try again. Nothing was changed." }
+            Write-Host "Last version: $last"
+            if (-not $Force -and (Test-Path $mark) -and (Get-Content $mark -TotalCount 1) -eq $last -and (Test-Path $plugin) -and (Test-Path $program)) {
+                Write-Host 'Already up to date.' -ForegroundColor Green
+                return
+            }
+        }
+        $running = Get-Process 'Oreades File Limiter' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $program }
+        if ($running) { throw 'Oreades File Limiter is open. Close it, then try again. Nothing was changed.' }
+
         if (-not $From) {
             Write-Host 'Downloading...'
-            foreach ($one in 'Oreades-Limiter-VST3-Windows', 'Oreades-File-Limiter-Windows') {
-                & $gh run download $id --repo $repo --name $one --dir (Join-Path $temp $one)
-                if ($LASTEXITCODE -ne 0) { throw "$one could not be downloaded. Nothing was changed." }
-            }
-            $newPlugin = Join-Path $temp 'Oreades-Limiter-VST3-Windows\Oreades Limiter.vst3'
-            $newProgram = Join-Path $temp 'Oreades-File-Limiter-Windows\Oreades File Limiter.exe'
+            $From = Join-Path $temp 'new'
+            try { Expand-Archive -LiteralPath (Get-Published 'Oreades-Limiter-Windows.zip') -DestinationPath $From }
+            catch { throw "The download failed: $($_.Exception.Message) Try again. Nothing was changed." }
         }
-        else {
-            $newPlugin = Join-Path $From 'Oreades Limiter.vst3'
-            $newProgram = Join-Path $From 'Oreades File Limiter.exe'
-        }
+        $newPlugin = Join-Path $From 'Oreades Limiter.vst3'
+        $newProgram = Join-Path $From 'Oreades File Limiter.exe'
         foreach ($one in $newPlugin, $newProgram) {
             if (-not (Test-Path -LiteralPath $one)) {
-                if ($From) { throw "$(Split-Path $one -Leaf) is not next to this file. Right-click the .zip, choose Extract All, and start the installer from the folder that opens. Nothing was changed." }
-                throw "The download is not complete: $one is missing. Nothing was changed."
+                throw "$(Split-Path $one -Leaf) is not next to this file. Right-click the .zip, choose Extract All, and start the installer from the folder that opens. Nothing was changed."
             }
         }
 
-        if ($From) {   # from a place that the administrator sees too, which a network drive is not
-            New-Item -ItemType Directory -Force $temp | Out-Null
-            Copy-Item -LiteralPath $newPlugin -Destination $temp -Recurse
-            $newPlugin = Join-Path $temp 'Oreades Limiter.vst3'
-        }
+        # from a place that the administrator sees too, which a network drive is not
+        Copy-Item -LiteralPath $newPlugin -Destination $temp -Recurse
+        $newPlugin = Join-Path $temp 'Oreades Limiter.vst3'
 
         # --- the plugin: its folder belongs to the administrator, so Windows asks
         # in a script of its own, in plain sight: a hidden or encoded command looks like a virus.
@@ -129,7 +104,9 @@ param (
             $link.WorkingDirectory = $App
             $link.Save()
         }
-        if ($id) { Set-Content -Path $mark -Value $id } else { Remove-Item $mark -ErrorAction SilentlyContinue }
+        $which = Join-Path $From 'version.txt'
+        if (Test-Path -LiteralPath $which) { Copy-Item -LiteralPath $which -Destination $mark -Force } else { Remove-Item $mark -ErrorAction SilentlyContinue }
+        Remove-Item (Join-Path $App 'build.txt') -ErrorAction SilentlyContinue   # what the first versions of this script left
     }
     finally { if (Test-Path $temp) { Remove-Item $temp -Recurse -Force -ErrorAction SilentlyContinue } }
 

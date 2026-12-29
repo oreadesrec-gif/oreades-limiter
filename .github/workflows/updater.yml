@@ -1,9 +1,10 @@
 name: Updater
 
-# Runs the update script for real, in folders of its own, when it changes.
+# Installs and updates for real when the scripts change, with the last build: the
+# answer comes in minutes, and nothing is published.
 on:
   push:
-    paths: ['tools/update.ps1', 'tools/Update Oreades.bat', 'tools/Install Oreades.bat', '.github/workflows/updater.yml']
+    paths: ['tools/*.ps1', 'tools/*.bat', 'tests/install_test.ps1', '.github/workflows/updater.yml']
   workflow_dispatch:
 
 permissions:
@@ -13,73 +14,17 @@ permissions:
 jobs:
   windows:
     runs-on: windows-latest
-    env:
-      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
-      - name: Install, update, and refuse when the plugin is in use
+      - name: Package the last build
         shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          $ErrorActionPreference = 'Stop'
-          $to = @{ Vst3 = "$env:RUNNER_TEMP\It's a test\VST3"; App = "$env:RUNNER_TEMP\It's a test\App" }
-          $dll = "$($to.Vst3)\Oreades Limiter.vst3\Contents\x86_64-win\Oreades Limiter.vst3"
-          $exe = "$($to.App)\Oreades File Limiter.exe"
-          function Check ($ok, $what) { if ($ok) { "ok    $what" } else { throw "FAIL  $what" } }
-
-          .\tools\update.ps1 @to
-          Check ((Get-Item $dll).Length -gt 1MB -and (Get-Item $exe).Length -gt 1MB) 'installed where there was nothing'
-          Check (Test-Path "$([Environment]::GetFolderPath('Desktop'))\Oreades File Limiter.lnk") 'with a shortcut'
-
-          $said = .\tools\update.ps1 @to 6>&1 | Out-String
-          Check ($said -match 'Already up to date') 'the second time there is nothing to do'
-
-          Set-Content "$($to.Vst3)\Oreades Limiter.vst3\left over.txt" 'old'
-          Set-Content $exe 'old'
-          Set-Content "$($to.App)\build.txt" '1'
-          .\tools\update.ps1 @to
-          Check ((Get-Item $exe).Length -gt 1MB -and -not (Test-Path "$($to.Vst3)\Oreades Limiter.vst3\left over.txt")) 'an old version is replaced whole'
-          Check (@(Get-ChildItem $to.Vst3).Count -eq 1) 'and nothing is left beside it'
-
-          [IO.File]::AppendAllText($dll, 'older')   # not the one about to be installed
-          $length = (Get-Item $dll).Length
-          $held = [IO.File]::Open($dll, 'Open', 'Read', 'Read')
-          $message = ''
-          try { .\tools\update.ps1 @to -Force } catch { $message = "$_" }
-          $held.Close()
-          Check ($message -match 'Close Pyramix' -and (Get-Item $dll).Length -eq $length) 'a plugin in use is left as it is, and said'
-
-          Remove-Item "$env:RUNNER_TEMP\It's a test" -Recurse -Force
-          Invoke-Expression (Get-Content .\tools\update.ps1 -Raw)
-          Check ((Test-Path "$env:CommonProgramFiles\VST3\Oreades Limiter.vst3") -and (Test-Path "$env:LOCALAPPDATA\Programs\Oreades\Oreades File Limiter.exe")) 'as one line, in the usual folders'
-
-          Remove-Item "$env:CommonProgramFiles\VST3\Oreades Limiter.vst3", "$env:LOCALAPPDATA\Programs\Oreades" -Recurse -Force
-          cmd /c '"tools\Update Oreades.bat" < nul'
-          Check ($LASTEXITCODE -eq 0 -and (Test-Path "$env:CommonProgramFiles\VST3\Oreades Limiter.vst3") -and (Test-Path "$env:LOCALAPPDATA\Programs\Oreades\Oreades File Limiter.exe")) 'and by a double-click on the .bat'
-
-          $bat = "$([Environment]::GetFolderPath('Desktop'))\Update Oreades.bat"
-          irm 'https://raw.githubusercontent.com/oreadesrec-gif/oreades-limiter/claude/friendly-knuth-uwfhrt/tools/Update%20Oreades.bat' -OutFile $bat
-          cmd /c "`"$bat`" < nul"
-          Check ($LASTEXITCODE -eq 0) 'the .bat put on the desktop by one line runs from there'
-
-          # The package: everything in one folder, on a computer that has neither git nor the GitHub tool.
-          $box = "$env:RUNNER_TEMP\Oreades & it's a test (1)"
           $id = gh run list --workflow build.yml --status success --event push --limit 1 --json databaseId --jq '.[0].databaseId'
-          gh run download $id --name Oreades-Limiter-VST3-Windows --dir $box
-          gh run download $id --name Oreades-File-Limiter-Windows --dir $box
-          Copy-Item 'tools\Install Oreades.bat', 'tools\update.ps1' $box
-          Remove-Item "$env:CommonProgramFiles\VST3\Oreades Limiter.vst3", "$env:LOCALAPPDATA\Programs\Oreades" -Recurse -Force
-          $path = $env:Path; $token = $env:GH_TOKEN
-          $env:Path = "$env:SystemRoot\System32;$env:SystemRoot"; $env:GH_TOKEN = ''
-          Check (-not (Get-Command gh, git -ErrorAction SilentlyContinue)) 'neither git nor the GitHub tool here'
-          Start-Process -Wait -FilePath "$box\Install Oreades.bat" -RedirectStandardInput "$env:SystemRoot\win.ini" -RedirectStandardOutput "$env:RUNNER_TEMP\said.txt"
-          Get-Content "$env:RUNNER_TEMP\said.txt"
-          $same = { param ($a, $b) (Test-Path -LiteralPath $b) -and (Get-FileHash -LiteralPath $a).Hash -eq (Get-FileHash -LiteralPath $b).Hash }
-          $in = 'Oreades Limiter.vst3\Contents\x86_64-win\Oreades Limiter.vst3'
-          Check ((& $same "$box\$in" "$env:CommonProgramFiles\VST3\$in") -and (& $same "$box\Oreades File Limiter.exe" "$env:LOCALAPPDATA\Programs\Oreades\Oreades File Limiter.exe")) 'the package installs both, to the last bit'
-          Start-Process -Wait -FilePath "$box\Install Oreades.bat" -RedirectStandardInput "$env:SystemRoot\win.ini" -RedirectStandardOutput "$env:RUNNER_TEMP\said.txt"
-          Check ((Get-Content "$env:RUNNER_TEMP\said.txt" -Raw) -match 'Done') 'and again over itself'
-          New-Item -ItemType Directory "$env:RUNNER_TEMP\alone" | Out-Null
-          Copy-Item 'tools\Install Oreades.bat' "$env:RUNNER_TEMP\alone"
-          Start-Process -Wait -FilePath "$env:RUNNER_TEMP\alone\Install Oreades.bat" -RedirectStandardInput "$env:SystemRoot\win.ini" -RedirectStandardOutput "$env:RUNNER_TEMP\said.txt"
-          Check ((Get-Content "$env:RUNNER_TEMP\said.txt" -Raw) -match 'Extract All') 'started inside the .zip, it says what to do'
-          $env:Path = $path; $env:GH_TOKEN = $token
+          gh run download $id --name Oreades-Limiter-VST3-Windows --dir last
+          gh run download $id --name Oreades-File-Limiter-Windows --dir last
+          .\tools\package.ps1 -Plugin 'last\Oreades Limiter.vst3' -Program 'last\Oreades File Limiter.exe' -To published
+      - name: Install and update
+        shell: powershell
+        run: .\tests\install_test.ps1 -Published published
