@@ -1,4 +1,4 @@
-// The plugin as a host sees it. With a path, also writes a picture of the window.
+// The plugin as a host sees it. With a path, also writes pictures of the window; with a second one, a WAV file, of the window at work on it.
 #include "../src/PluginEditor.h"
 #include <cstdio>
 
@@ -19,9 +19,46 @@ static void music (juce::AudioBuffer<float>& b, double& t, double rate)
     }
 }
 
+static void write (juce::Component& window, const juce::String& path)
+{
+    juce::File f (juce::File::getCurrentWorkingDirectory().getChildFile (path));
+    f.deleteFile();
+    juce::FileOutputStream s (f);
+    juce::PNGImageFormat().writeImageToStream (window.createComponentSnapshot (window.getLocalBounds(), true, 1.5f), s);
+}
+
+/** The window at the end of a piece, in both styles. */
+static int portrait (const juce::String& path, const juce::File& piece, float gain, float clip)
+{
+    juce::WavAudioFormat wav;
+    std::unique_ptr<juce::AudioFormatReader> in (wav.createReaderFor (piece.createInputStream().release(), true));
+    if (in == nullptr) return 1;
+    juce::AudioBuffer<float> all (2, (int) in->lengthInSamples), b (2, 512);
+    in->read (&all, 0, all.getNumSamples(), 0, true, true);
+    for (const int style : { 0, 1 })
+    {
+        LimiterProcessor p;
+        juce::MidiBuffer midi;
+        for (const auto& [id, v] : { std::pair<const char*, float> { "style", (float) style }, { "gain", gain }, { "clip", clip } }) { auto* x = p.state.getParameter (id); x->setValueNotifyingHost (x->convertTo0to1 (v)); }
+        p.setRateAndBufferSizeDetails (in->sampleRate, 512);
+        p.prepareToPlay (in->sampleRate, 512);
+        std::unique_ptr<juce::AudioProcessorEditor> window (p.createEditor());
+        for (int i = 0, n = 0; i + 512 <= all.getNumSamples(); i += 512, ++n)
+        {
+            for (int c = 0; c < 2; ++c) b.copyFrom (c, 0, all, c, i, 512);
+            p.processBlock (b, midi);
+            if (n % 3 == 0) { dynamic_cast<LimiterEditor*> (window.get())->refresh(); juce::Thread::sleep (6); }
+        }
+        write (*window, path.replace (".png", style == 0 ? "-transparent.png" : "-selective.png"));
+        std::printf ("%s: limiter %.2f dB, clipper %.2f dB at most\n", style == 0 ? "transparent" : "selective", p.trace.mostLimiter.load(), p.trace.mostClipper.load());
+    }
+    return 0;
+}
+
 int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI gui;
+    if (argc > 2) return portrait (argv[1], juce::File::getCurrentWorkingDirectory().getChildFile (juce::String (argv[2])), argc > 3 ? (float) std::atof (argv[3]) : 5.0f, argc > 4 ? (float) std::atof (argv[4]) : 3.0f);
     LimiterProcessor p;
     const double rate = 48000;
     p.setRateAndBufferSizeDetails (rate, 512);
@@ -67,13 +104,7 @@ int main (int argc, char** argv)
         if (i % 3 == 0) { editor->refresh(); if (argc > 1) juce::Thread::sleep (8); }   // time passes: the history has something to show
         if (i == 1209 && argc > 1)
         {
-            const auto picture = [&] (const juce::String& name)
-            {
-                juce::File f (juce::File::getCurrentWorkingDirectory().getChildFile (juce::String (argv[1]).replace (".png", name + ".png")));
-                f.deleteFile();
-                juce::FileOutputStream s (f);
-                juce::PNGImageFormat().writeImageToStream (editor->createComponentSnapshot (editor->getLocalBounds(), true, 1.5f), s);
-            };
+            const auto picture = [&] (const juce::String& name) { write (*editor, juce::String (argv[1]).replace (".png", name + ".png")); };
             picture ("-opened");           // as it opens, before anything is touched
             editor->setMorning (false);
             picture ({});
@@ -83,27 +114,88 @@ int main (int argc, char** argv)
             picture ("-advanced");
             const auto size = editor->getLocalBounds();
             editor->setMorning (false);
-            editor->setSize (980, 570 + 138);   // as small as it goes
+            editor->setSize (980, 640 + 138);   // as small as it goes
             picture ("-small");
+            editor->showAdvanced (false);
+            set ("lift", 0.0f); set ("clip", 0.0f);
+            editor->refresh();
+            picture ("-plain");
+            set ("lift", 1.0f); set ("clip", 1.5f);
+            {
+                juce::Image canvas (juce::Image::ARGB, 1620, 1200, true, juce::SoftwareImageType());
+                for (auto* child : editor->getChildren())
+                {
+                    if (dynamic_cast<ReductionView*> (child) == nullptr && dynamic_cast<ReliefView*> (child) == nullptr) continue;
+                    const double begin = juce::Time::getMillisecondCounterHiRes();
+                    for (int k = 0; k < 60; ++k) { juce::Graphics g (canvas); g.addTransform (juce::AffineTransform::scale (1.5f)); child->paint (g); }
+                    std::printf ("      %s, %d x %d: %.2f ms to draw\n", dynamic_cast<ReductionView*> (child) != nullptr ? "the reductions" : "the landscape", child->getWidth(), child->getHeight(), (juce::Time::getMillisecondCounterHiRes() - begin) / 60.0);
+                    const auto from = child->getLocalPoint (editor, juce::Point<int>()).toFloat();
+                    child->mouseMove ({ juce::Desktop::getInstance().getMainMouseSource(), from + juce::Point<float> (420.0f, (float) child->getBottom() - 90.0f), {}, 0, 0, 0, 0, 0, child, child, {}, {}, {}, 0, false });
+                }
+                picture ("-pointed");
+            }
+            editor->showAdvanced (true);
             editor->setSize (size.getWidth(), size.getHeight());
             editor->showAdvanced (false);
         }
     }
     {
-        // The last minute: a short event is still there, at its place, and a pause is not drawn.
-        HistoryView h;
-        double now = 100.0;
-        h.setSize (1024, 46);
-        for (int i = 0; i < 1800; ++i, now += 1.0 / 30.0) h.add ({ 2.0f + (float) (i % 7), 1.0f, 1.0f, 0.0f, -6.0f }, now);
-        juce::Image canvas (juce::Image::ARGB, 1536, 69, true, juce::SoftwareImageType());
-        const double begin = juce::Time::getMillisecondCounterHiRes();
-        for (int i = 0; i < 200; ++i) { juce::Graphics g (canvas); g.addTransform (juce::AffineTransform::scale (1.5f)); h.paint (g); }
-        std::printf ("      the history, full: %.2f ms to draw\n", (juce::Time::getMillisecondCounterHiRes() - begin) / 200.0);
-        for (int i = 0; i < 1800; ++i, now += 1.0 / 30.0) h.add ({ i == 900 ? 3.0f : 0.0f, 0.0f, 0.0f, 0.0f, -10.0f }, now);
-        float most = 0.0f; double when = 0.0;
-        for (double s = 0.0; s < 60.0; s += 0.05) if (h.ago (s).selective > most) { most = h.ago (s).selective; when = s; }
-        h.add ({ 1.0f, 0.0f, 0.0f, 0.0f, -10.0f }, now + 500.0);
-        check (most == 3.0f && std::abs (when - 30.0) < 0.2 && h.ago (0.0).selective == 1.0f && h.ago (0.1).out == -10.0f, "the history keeps a short event at its place for a minute, and skips the pauses");
+        // What is taken is kept moment by moment, at its place, and told apart.
+        LimiterProcessor one;
+        const auto put = [&] (const char* id, float v) { auto* x = one.state.getParameter (id); x->setValueNotifyingHost (x->convertTo0to1 (v)); };
+        put ("ceiling", -1.0f); put ("style", 1.0f); put ("clip", 1.0f);
+        one.setRateAndBufferSizeDetails (rate, 512);
+        one.prepareToPlay (rate, 512);
+        const int at = 30000, blocks = 200;
+        for (int i = 0; i < blocks; ++i)
+        {
+            b.clear();
+            for (int k = 0; k < 24; ++k)   // half a millisecond, some 5 dB over the ceiling
+                if (const int n = at + k - i * 512; n >= 0 && n < 512)
+                    for (int c = 0; c < 2; ++c) b.setSample (c, n, 1.8f * (float) (std::sin (juce::MathConstants<double>::twoPi * k / 24.0) * (0.5 - 0.5 * std::cos (juce::MathConstants<double>::twoPi * (k + 0.5) / 24.0))));
+            one.processBlock (b, midi);
+        }
+        int where = -1, loudest = -1, many = 0; float limiter = 0.0f, clipper = 0.0f, out_ = -100.0f;
+        for (int i = 0; i < (int) one.trace.written(); ++i)
+        {
+            const auto m = one.trace.at (i);
+            many += m.limiter > 0.05f || m.clipper > 0.05f;
+            if (m.limiter > limiter) { limiter = m.limiter; where = i; }
+            if (m.out > out_) { out_ = m.out; loudest = i; }
+            clipper = juce::jmax (clipper, m.clipper);
+        }
+        const int expected = (at + one.getLatencySamples()) / 480;
+        std::printf ("      an attack over the ceiling: limiter %.2f dB, clipper %.2f dB, at %.2f s (comes out at %.2f s), told in %d slices of 10 ms\n", limiter, clipper, where * 0.01, expected * 0.01, many);
+        check (std::abs (where - expected) <= 1 && std::abs (loudest - expected) <= 1 && many <= 6, "a reduction is shown where the peak comes out, and nowhere else");
+        check (clipper > 0.9f && clipper < 1.01f && limiter > 0.3f && std::abs (one.trace.mostLimiter - limiter) < 1.0e-4f && std::abs (one.trace.mostClipper - clipper) < 1.0e-4f, "the limiter and the clipper each have their own figure");
+        one.trace.forget();
+        check (one.trace.mostLimiter == 0.0f && one.trace.at (where).limiter == limiter, "the maximums start again, the graph stays");
+        check (ReductionView::deepFor (0.5f, 0.0f, 0.5f) == 3.0f && ReductionView::deepFor (4.0f, 0.5f, 0.5f) == 6.0f && ReductionView::deepFor (4.0f, 4.0f, 0.5f) == 12.0f && ReductionView::deepFor (18.0f, 0.0f, 0.5f) == 24.0f, "the scale holds what is taken, by either of them");
+    }
+    {
+        // 20 Hz to 20 kHz are in the window, and a note is drawn at its place, at any sample rate.
+        check (Relief::place (20.0f) > 0.02f && Relief::place (20.0f) < 0.04f && Relief::place (20000.0f) > 0.85f && Relief::place (20000.0f) < 0.95f, "20 Hz and 20 kHz are inside the window");
+        for (const double sr : { 48000.0, 192000.0 })
+            for (const double hz : { 20.0, 41.2, 440.0, 19000.0 })
+            {
+                LimiterProcessor one;
+                one.setRateAndBufferSizeDetails (sr, 512);
+                one.prepareToPlay (sr, 512);
+                ReliefView view (one);
+                view.setSize (1000, 400);
+                double t_ = 0;
+                for (int i = 0; i < (int) (1.2 * sr / 512); ++i)
+                {
+                    for (int k = 0; k < 512; ++k, t_ += 1.0 / sr) for (int c = 0; c < 2; ++c) b.setSample (c, k, 0.25f * (float) std::sin (juce::MathConstants<double>::twoPi * hz * t_));
+                    one.processBlock (b, midi);
+                    if (i % 4 == 0) view.refresh();
+                }
+                const auto& l = view.levels();
+                const auto top_ = (int) (std::max_element (l.begin(), l.end()) - l.begin());
+                const float found = Relief::frequencyAt ((float) top_ / (float) (Relief::kPoints - 1)), away = l[(size_t) (top_ > Relief::kPoints / 2 ? 40 : Relief::kPoints - 40)];
+                std::printf ("      %.0f Hz at %.0f kHz: highest at %.0f Hz, %.1f dB; far from it %.0f dB\n", hz, sr / 1000, found, l[(size_t) top_], away);
+                check (std::abs (std::log2 (found / hz)) < 0.13 && std::abs (l[(size_t) top_] + 12.0f) < 1.5f && away < -70.0f, "the note is at its place, at its level");
+            }
     }
     std::printf ("      driven to %.1f dB, out at %.2f dB\n", juce::Decibels::gainToDecibels (top), juce::Decibels::gainToDecibels (out));
     check (top > 1.0f && out <= juce::Decibels::decibelsToGain (-1.0f) + 1.0e-6f, "the ceiling holds");
@@ -163,13 +255,15 @@ int main (int argc, char** argv)
         two.switchSlot();
         const bool backToA = std::abs (value (two, "gain") - 2.0f) < 0.01f && two.slot == 0;
         two.advanced = true;
+        two.seconds = 30;
+        two.windowSize = { 1200, 900 };
         juce::MemoryBlock both;
         two.getStateInformation (both);
         LimiterProcessor again;
         again.setStateInformation (both.getData(), (int) both.getSize());
-        const bool first = std::abs (value (again, "gain") - 2.0f) < 0.01f && again.advanced;
+        const bool first = std::abs (value (again, "gain") - 2.0f) < 0.01f && again.advanced && again.seconds == 30 && again.windowSize == juce::Point<int> (1200, 900);
         again.switchSlot();
-        check (backToA && first && std::abs (value (again, "gain") - 5.0f) < 0.01f, "A and B keep their own settings, and both are saved with the session");
+        check (backToA && first && std::abs (value (again, "gain") - 5.0f) < 0.01f, "A and B keep their own settings, and both are saved with the session, with the size of the window");
 
         put ("gain", 3.5f); put ("ceiling", -0.5f); put ("liftbelow", -33.0f);
         bool kept = true, sound = true;

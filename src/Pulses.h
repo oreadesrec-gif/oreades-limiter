@@ -48,7 +48,7 @@ public:
 
     /** One sample: the signal, the reduction (0..1) wanted there for both channels, and the
         height to stay under. Gives what to subtract from the sample of `room` ago. */
-    struct Taken { float left = 0.0f, right = 0.0f, peak = 0.0f, level = 0.0f; };   // peak, level: 0..1, what the peak there and the whole signal lose. For the display
+    struct Taken { float left = 0.0f, right = 0.0f, peak = 0.0f, level = 0.0f, clipped = 0.0f; };   // 0..1, for the display. level: what the whole signal loses; peak: what the peak there loses besides; clipped: the part of that which it would have lost to the level without the clip
     Taken process (float left, float right, float need, float target) noexcept;
 
     /** What is in use, from 0 (the pulses alone) to kWays - 1 (the slow reduction alone). For the tests. */
@@ -105,7 +105,8 @@ private:
     int needAge = 1 << 29, slowAge = 1 << 29;              // samples since either was last above zero
     bool working = false;
     float margin = -9.0f, clip = 1.0f, found = 0.0f, nearly = 0.0f, before = 0.0f;
-    std::array<float, 3> raw {};                           // way found for the last frames, newest first
-    float from = 0.0f, to = 0.0f, shown = 0.0f;
+    struct Course { std::array<float, 3> raw {}; float from = 0.0f, to = 0.0f; void next (float wayFound) noexcept; };   // raw: the way found for the last frames, newest first
+    Course course, unclipped;                              // the one in use, and the one there would be without the clip: for the display
+    float plain = 0.0f, shown = 0.0f;
 };
 }

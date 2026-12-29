@@ -3,8 +3,6 @@
 
 namespace
 {
-constexpr float kNearWidth = 1.32f, kFarWidth = 1.10f;       // of a crest, relative to the window
-
 float mixed (float a, float b, float t) { return a + (b - a) * t; }
 juce::uint32 pack (juce::Colour c) { return c.getPixelARGB().getInARGBMaskOrder(); }
 
@@ -43,9 +41,9 @@ const Relief::Light& Relief::morning()
 
 float Relief::place (float hz) noexcept
 {
-    const float p = std::log (hz / kLow) / std::log (kHigh / kLow);
-    return 0.5f + (p - 0.5f) * kNearWidth;
+    return std::log (hz / kLow) / std::log (kHigh / kLow);
 }
+float Relief::frequencyAt (float place) noexcept { return kLow * std::pow (kHigh / kLow, place); }
 
 void Relief::push (const Line& height, const Line& taken)
 {
@@ -63,7 +61,7 @@ void Relief::draw (juce::Image& image, const Light& light, float step, float hor
 
     if (sky.getWidth() != w || sky.getHeight() != h || skyLight != &light || std::abs (skyHorizon - horizonY) > 0.5f)
     {
-        sky = juce::Image (juce::Image::RGB, w, h, false, juce::SoftwareImageType());
+        sky = juce::Image (juce::Image::ARGB, w, h, false, juce::SoftwareImageType());
         skyLight = &light;
         skyHorizon = horizonY;
         juce::Graphics g (sky);
@@ -85,9 +83,10 @@ void Relief::draw (juce::Image& image, const Light& light, float step, float hor
         for (int y = 0; y < h; ++y)
             for (int x = 0; x < w; ++x)
             {
-                auto* p = d.getPixelPointer (x, y);
+                auto* p = reinterpret_cast<juce::PixelARGB*> (d.getPixelPointer (x, y));
                 const int n = grain.nextInt (5) - 2;
-                for (int c = 0; c < 3; ++c) p[c] = (juce::uint8) juce::jlimit (0, 255, p[c] + n);
+                const auto rough = [n] (juce::uint8 v) { return (juce::uint8) juce::jlimit (0, 255, v + n); };
+                p->setARGB (255, rough (p->getRed()), rough (p->getGreen()), rough (p->getBlue()));
             }
     }
 
@@ -106,7 +105,7 @@ void Relief::draw (juce::Image& image, const Light& light, float step, float hor
         auto& l = looks[(size_t) k];
         l.base = mixed (horizonY, groundY, e);
         l.tall = (groundY - horizonY) * mixed (0.40f, 1.0f, e);
-        const float width = mixed (kFarWidth, kNearWidth, e), perDb = (1.8f + 5.0f * e) * scale;
+        const float perDb = (1.8f + 5.0f * e) * scale;
         const auto tone = e < 1.0f / 3.0f ? light.far.interpolatedWith (light.farMiddle, e * 3.0f)
                         : e < 2.0f / 3.0f ? light.farMiddle.interpolatedWith (light.nearMiddle, e * 3.0f - 1.0f)
                                           : light.nearMiddle.interpolatedWith (light.ground, e * 3.0f - 2.0f);
@@ -121,10 +120,10 @@ void Relief::draw (juce::Image& image, const Light& light, float step, float hor
         const auto& r = ridges[(size_t) k];
         float* top = tops.data() + (size_t) k * columns;
         float* cut = cuts.data() + (size_t) k * columns;
-        const float first = (0.5f - 0.5f / width) * (float) (kPoints - 1), per = (float) (kPoints - 1) / (width * (float) w);
+        const float per = (float) (kPoints - 1) / (float) w;
         for (int x = 0; x < w; ++x)
         {
-            const float at = first + per * (float) x;
+            const float at = per * (float) x;
             const float height = juce::jmax (0.0f, smooth (r.height, at));
             top[x] = l.base - height * l.tall;
             cut[x] = top[x] - juce::jmax (0.0f, smooth (r.taken, at)) * juce::jmin (1.0f, height * 3.0f) * perDb;
@@ -133,12 +132,7 @@ void Relief::draw (juce::Image& image, const Light& light, float step, float hor
     }
 
     juce::Image::BitmapData from (sky, juce::Image::BitmapData::readOnly), to (image, juce::Image::BitmapData::writeOnly);
-    for (int y = 0; y < h; ++y)
-    {
-        const auto* s = from.getLinePointer (y);
-        auto* d = reinterpret_cast<juce::uint32*> (to.getLinePointer (y));
-        for (int x = 0; x < w; ++x, s += from.pixelStride) d[x] = reinterpret_cast<const juce::PixelRGB*> (s)->getInARGBMaskOrder() | 0xff000000u;
-    }
+    for (int y = 0; y < h; ++y) std::copy_n (reinterpret_cast<const juce::uint32*> (from.getLinePointer (y)), w, reinterpret_cast<juce::uint32*> (to.getLinePointer (y)));
 
     // From the back to the front, each crest down to where the next ones hide it.
     const int stride = to.lineStride / 4;

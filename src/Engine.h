@@ -43,7 +43,10 @@ public:
 
     enum Style { transparent, selective };
 
-    struct Output { const float *original[2], *driven[2]; };
+    /** All aligned with the output, sample by sample. The reductions, 0..1, are for the display and
+        multiply: `whole`, what the entire signal loses; `part`, what the limiter takes besides, off the
+        peaks alone (transparent) or the band that loses most (selective); `clipped`, what the clip takes off the peak. */
+    struct Output { const float *original[2], *driven[2], *whole, *part, *clipped; };
 
     void prepare (double sampleRate, int maxBlock);
     void reset() noexcept;
@@ -130,7 +133,9 @@ private:
 
     Pulses pulses;
     Ring theirs;                     // 1 where the sample came in under the selective style: its peaks are for the bands
-    std::vector<float> peakTrail, levelTrail;   // what the peaks lost to the pulses, and the whole signal to the slow reduction, on their way through the last stage. For the display
+    // For the display, on their way through the last stage: what the peaks lost to the pulses, how much of it for the clip, the whole signal to the slow reduction, and the band that loses most.
+    std::vector<float> peakTrail, sharedTrail, levelTrail, bandTrail;
+    Ring clips;                      // what the clipper takes, as it takes it
     std::array<ReleaseState, kParts> release;
     std::array<GainSmoother, kParts> smoother;
     std::array<float, kParts> reduction {};
@@ -150,7 +155,7 @@ private:
     std::atomic<int> style { transparent };
     std::atomic<float> smoothness { 0.5f };
     std::atomic<int> returnStyle { ReleaseState::shortened };
-    std::vector<float> outOriginal[2], outDriven[2];
+    std::vector<float> outOriginal[2], outDriven[2], outWhole, outPart, outClipped;
     std::array<std::atomic<float>, kParts> bandMeter {};
     std::atomic<float> wideMeter { 0.0f }, peakMeter { 0.0f };
 };

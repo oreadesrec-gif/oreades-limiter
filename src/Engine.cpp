@@ -70,7 +70,9 @@ void Engine::prepare (double sampleRate, int maxBlock)
     overs.prepare (ringSize);
     theirs.prepare (ringSize);
     peakTrail.assign ((size_t) stageSize, 0.0f);
-    levelTrail = peakTrail;
+    sharedTrail = levelTrail = bandTrail = peakTrail;
+    clips.prepare (ringSize);
+    outWhole = outPart = outClipped = outOriginal[0];
     pulses.prepare (sampleRate, bankDelay + look - TruePeak::kHalf);
     bandBlock.assign ((size_t) (block * 2 * kBands), 0.0f);
     nextBlock = bandBlock;
@@ -85,8 +87,8 @@ void Engine::reset() noexcept
     overs.clear();
     theirs.clear();
     pulses.reset();
-    std::fill (peakTrail.begin(), peakTrail.end(), 0.0f);
-    std::fill (levelTrail.begin(), levelTrail.end(), 0.0f);
+    for (auto* t : { &peakTrail, &sharedTrail, &levelTrail, &bandTrail }) std::fill (t->begin(), t->end(), 0.0f);
+    clips.clear();
     bandSoon = bandLater = wideSoon = wideLater = wideDoubt = 0;
     std::fill (bandBlock.begin(), bandBlock.end(), 0.0f);
     std::fill (nextBlock.begin(), nextBlock.end(), 0.0f);
@@ -286,7 +288,7 @@ Engine::Output Engine::process (float* left, float* right, int numSamples) noexc
     const float clipStep = (clipGoal - clip) / (float) std::max (1, numSamples);
     const float softness = std::clamp (clipSoftness.load (std::memory_order_relaxed), 0.0f, 1.0f);
     clipper.setTimes (clipShort.load (std::memory_order_relaxed), clipLong.load (std::memory_order_relaxed));
-    const int stageDelay = TruePeak::kHalf + wideSmoother.delay();
+    const int stageDelay = TruePeak::kHalf + wideSmoother.delay(), clipLead = totalLatency - (clipper.delay() - Clipper::kReach);
     const bool banded = style.load (std::memory_order_relaxed) == selective;
     pulses.setClip (clipGoal);
     pulses.setMargin (-3.0f - 12.0f * std::clamp (smoothness.load (std::memory_order_relaxed), 0.0f, 1.0f));
@@ -307,6 +309,7 @@ Engine::Output Engine::process (float* left, float* right, int numSamples) noexc
         }
         clipper.process (driven[0], driven[1], banded ? clip : 1.0f, target, softness);   // out: clipper.delay() late
         for (int c = 0; c < 2; ++c) wet[(size_t) c].write (pos, driven[c]);
+        clips.write (pos, clipper.reductionNow());
 
         // --- true peak after each sample, read as it comes in: TruePeak::kHalf
         // samples late, and long before the bands of that instant are needed
@@ -370,6 +373,7 @@ Engine::Output Engine::process (float* left, float* right, int numSamples) noexc
         }
 
         bool busy = false;
+        float most = 0.0f;
         if (awake || restAge == 0)
         {
             bool lowered = false;
@@ -379,7 +383,7 @@ Engine::Output Engine::process (float* left, float* right, int numSamples) noexc
                 lowered |= r.now > 0.0f;
                 const float d = smoother[(size_t) j].process (r.now);
                 reduction[(size_t) j] = d;
-                if (d > 0.0f) { busy = true; raise (bandMeter[(size_t) j], d); }
+                if (d > 0.0f) { busy = true; most = std::max (most, d); raise (bandMeter[(size_t) j], d); }
             }
             restAge = lowered || busy ? 0 : restAge + 1;
         }
@@ -403,7 +407,9 @@ Engine::Output Engine::process (float* left, float* right, int numSamples) noexc
             if (std::abs (v) > quiet) stageLoudAge = 0;
         }
         peakTrail[(size_t) stagePos] = taken.peak;
+        sharedTrail[(size_t) stagePos] = taken.clipped;
         levelTrail[(size_t) stagePos] = taken.level;
+        bandTrail[(size_t) stagePos] = most;
         plainAge = busy || pulsed ? 0 : std::min (plainAge, 1 << 29) + 1;
         if (blockBands != 0 || emptySlots < look)   // else the ring holds nothing, and nothing comes in
         {
@@ -449,7 +455,11 @@ Engine::Output Engine::process (float* left, float* right, int numSamples) noexc
             if (from < 0) from += stageSize;
             const float all = 1.0f - (1.0f - wide) * (1.0f - levelTrail[(size_t) from]);
             if (all > 0.0f) raise (wideMeter, all);
-            if (peakTrail[(size_t) from] > 0.0f) raise (peakMeter, peakTrail[(size_t) from]);
+            const float peak = peakTrail[(size_t) from], shared = sharedTrail[(size_t) from];
+            if (peak > 0.0f) raise (peakMeter, peak);
+            outWhole[(size_t) i] = all;
+            outPart[(size_t) i] = 1.0f - (1.0f - bandTrail[(size_t) from]) * (1.0f - peak) / (1.0f - shared);
+            outClipped[(size_t) i] = 1.0f - (1.0f - shared) * (1.0f - *clips.at (pos, clipLead));
         }
 
         for (int c = 0; c < 2; ++c)
@@ -469,6 +479,6 @@ Engine::Output Engine::process (float* left, float* right, int numSamples) noexc
             startBlock();
         }
     }
-    return { { outOriginal[0].data(), outOriginal[1].data() }, { outDriven[0].data(), outDriven[1].data() } };
+    return { { outOriginal[0].data(), outOriginal[1].data() }, { outDriven[0].data(), outDriven[1].data() }, outWhole.data(), outPart.data(), outClipped.data() };
 }
 }

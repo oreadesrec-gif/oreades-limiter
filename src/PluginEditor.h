@@ -4,65 +4,78 @@
 #include "Relief.h"
 #include "Fft.h"
 
-/** The window's landscape: the music entering the limiter as mountains, and in
-    ember what is taken from each crest. */
+/** The window's landscape: the music entering the limiter as mountains, from 20 Hz to
+    20 kHz, and in ember what is taken from each crest. */
 class ReliefView : public juce::Component
 {
 public:
     explicit ReliefView (LimiterProcessor&);
     void refresh();
     void paint (juce::Graphics&) override;
+    void mouseMove (const juce::MouseEvent& e) override { pointed = e.position; repaint(); }
+    void mouseExit (const juce::MouseEvent&) override   { pointed.x = -1.0f; repaint(); }
+    bool playing() const { return silent <= 8; }
+    const Relief::Line& levels() const { return level; }   // dB, at each point of the nearest crest
 
-    /** Reductions of the moment, in dB, positive. */
-    float selectiveDb() const { return mostSelective; }
-    float wideDb() const      { return wideNow; }
-    float clipDb() const      { return clipNow; }
-    bool playing() const      { return silent <= 8; }
-
-    static constexpr int kFoot = 40;             // under the nearest crest: the frequencies
+    static constexpr int kFoot = 36;             // under the nearest crest: the frequencies
+    static constexpr float kClear = 154.0f;      // at the top: the figures
 private:
-    static constexpr int kSize = 8192, kPoints = Relief::kPoints;
+    static constexpr int kSize = 8192, kLong = 2 * kSize, kPoints = Relief::kPoints;   // the longer one, for the low notes
     static constexpr double kEvery = 0.16;       // seconds from one crest to the next
+    void listen (const float*, int);             // brings the high sample rates down to about 48 kHz
+    void analyse();
     LimiterProcessor& processor;
-    limiter::Fft fft { kSize };
-    std::vector<float> history = std::vector<float> (kSize), re, im, window;
+    limiter::Fft fft { kSize }, longFft { kLong };
+    std::vector<float> history = std::vector<float> (kLong), re = history, im = history, window = history, longWindow = history, sums = history, narrow, tail;
+    int factor = 1, phase = 0;
     Relief relief;
     Relief::Line level, taken;
     std::array<float, limiter::Engine::kBands> bands {}, sides {};
-    float wideShown = 0.0f, wideNow = 0.0f, mostSelective = 0.0f, clipNow = 0.0f;
+    float wideShown = 0.0f;
     int writePos = 0, silent = 0;
     double lastPush = 0.0, step = 0.0;
     juce::Image picture;
+    juce::Point<float> pointed { -1.0f, 0.0f };
     // the place where the bands take most: named, and not too nervous
     float markDb = 0.0f, markHz = 0.0f, markX = 0.0f;
     bool markSide = false;
     int markHold = 0;
 };
 
-/** The last minute: what was taken hangs from the top, the peaks that came out
-    stand at the bottom, and the gain given to quiet passages is a line. */
-class HistoryView : public juce::Component, public juce::SettableTooltipClient
+/** The reductions of the last seconds, scrolling. What the limiter takes hangs from the
+    top of its lane, what the clip takes from the top of its own, to the same scale; the
+    gain given to quiet passages has a third one when it is in use. On the right, the
+    moment, the most since the last reset, and the scale. */
+class ReductionView : public juce::Component, public juce::SettableTooltipClient
 {
 public:
-    HistoryView();
-    struct Moment { float selective = 0.0f, wide = 0.0f, clip = 0.0f, raised = 0.0f, out = -100.0f; };   // dB; `out` is a peak
-    void add (const Moment&, double now);        // `now` in seconds
-    void set (bool ridingNow) { riding = ridingNow; }
-    const Moment& ago (double seconds) const;
+    explicit ReductionView (LimiterProcessor&);
+    void refresh();
+    void resized() override;
     void paint (juce::Graphics&) override;
-    void mouseMove (const juce::MouseEvent& e) override { pointed = e.position.x; repaint(); }
-    void mouseExit (const juce::MouseEvent&) override   { pointed = -1.0f; repaint(); }
-    static constexpr double kSpan = 60.0, kEvery = 0.05;
+    void mouseMove (const juce::MouseEvent& e) override { pointed = e.position; repaint(); }
+    void mouseExit (const juce::MouseEvent&) override   { pointed.x = -1.0f; repaint(); }
+    void mouseUp (const juce::MouseEvent&) override;
+
+    /** Where a lane is, and how many dB from its top to its bottom. */
+    struct Lane { float y = 0.0f, height = 0.0f, deep = 6.0f; };
+    struct Lanes { Lane limiter, clipper, raised; };
+    Lanes lanes() const;
+    juce::Rectangle<float> plot() const { return { 0.0f, (float) kHead, (float) (getWidth() - kFigures), (float) (getHeight() - kHead) }; }
+    /** How many dB the limiter's lane must hold for what is taken now to be seen whole. */
+    static float deepFor (float limiterDb, float clipperDb, float clipperShare);
+
+    static constexpr int kHead = 26, kFigures = 178;
 private:
-    static constexpr int kPoints = (int) (kSpan / kEvery + 0.5);
-    static constexpr float kDeep = 6.0f, kRaise = 12.0f;   // dB from the top to the bottom
-    std::array<Moment, kPoints> moments {};
-    Moment gathered;
+    LimiterProcessor& processor;
+    Choices span;
     juce::Image picture;
-    int pos = 0;                                 // the oldest
-    double last = 0.0;
-    float pointed = -1.0f;
-    bool riding = false;
+    juce::Point<float> pointed { -1.0f, 0.0f };
+    double shownEnd = 0.0, lastTime = 0.0;       // the slice at the right edge: it moves with the clock, not with the blocks of the host
+    float deepLimiter = 0.0f, deepClipper = 0.0f, limiterNow = 0.0f, clipperNow = 0.0f, raisedNow = 0.0f;
+    float limiterFigure = 0.0f, clipperFigure = 0.0f;
+    int64_t seen = 0;
+    int turn = 0;
 };
 
 /** The figures. A click starts them again. */
@@ -70,13 +83,13 @@ class Readings : public juce::Component, public juce::SettableTooltipClient
 {
 public:
     explicit Readings (LimiterProcessor&);
-    void refresh (float takenDb, float clipDb);
+    void refresh() { if (++since % 3 == 0) repaint(); }   // ten times a second: figures one can read
     void notePeak (float dB) { peakMax = juce::jmax (peakMax, dB); }
     void paint (juce::Graphics&) override;
     void mouseUp (const juce::MouseEvent&) override;
 private:
     LimiterProcessor& processor;
-    float peakMax = -100.0f, taken = 0.0f, clip = 0.0f;
+    float peakMax = -100.0f;
     int since = 0;
 };
 
@@ -130,14 +143,14 @@ private:
         std::unique_ptr<Attachment> link;
     };
 
-    static constexpr int kAdvanced = 138, kSimple = 690, kControls = 114, kHistory = 46;
+    static constexpr int kAdvanced = 138, kControls = 114, kLeast = 640, kUsual = 800;
 
     LimiterProcessor& processor;
     LimiterLook skyLook { true }, groundLook { false };
     ReliefView relief;
     Readings readings;
     PeakView peaks;
-    HistoryView history;
+    ReductionView reductions;
 
     // in the sky
     Choices listen, slots;

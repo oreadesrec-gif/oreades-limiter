@@ -36,6 +36,7 @@ inline juce::String utf8 (const char* text) { return juce::String::fromUTF8 (tex
 
 inline juce::String number (float v, int decimals = 1)
 {
+    if (decimals == 0) v = std::round (v);   // else JUCE writes them all
     auto s = juce::String (std::abs (v) < 0.5f * std::pow (10.0f, (float) -decimals) ? 0.0f : v, decimals);
     return s.replace ("-", utf8 ("\xe2\x88\x92"));   // a true minus sign
 }

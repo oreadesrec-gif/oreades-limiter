@@ -15,13 +15,14 @@ static void check (bool ok, const char* what) { std::printf ("%s  %s\n", ok ? "o
 static double dB (double v) { return 20.0 * std::log10 (std::max (v, 1.0e-12)); }
 constexpr double kPi = 3.14159265358979323846;
 
-struct Result { Stereo out, driven, original; float band[Engine::kBands] {}; float wide = 0; };
+struct Result { Stereo out, driven, original; std::vector<float> whole, part, clipped; float band[Engine::kBands] {}; float wide = 0; };
 
 static Result run (Engine& e, const Stereo& in, int block = 512)
 {
     Result r;
     const int n = (int) in[0].size();
     for (int c = 0; c < 2; ++c) { r.out[c] = in[c]; r.driven[c].resize ((size_t) n); r.original[c].resize ((size_t) n); }
+    r.whole.resize ((size_t) n); r.part = r.clipped = r.whole;
     for (int i = 0; i < n; i += block)
     {
         const int len = std::min (block, n - i);
@@ -31,6 +32,9 @@ static Result run (Engine& e, const Stereo& in, int block = 512)
             std::copy (o.driven[c], o.driven[c] + len, r.driven[c].begin() + i);
             std::copy (o.original[c], o.original[c] + len, r.original[c].begin() + i);
         }
+        std::copy (o.whole, o.whole + len, r.whole.begin() + i);
+        std::copy (o.part, o.part + len, r.part.begin() + i);
+        std::copy (o.clipped, o.clipped + len, r.clipped.begin() + i);
         for (int b = 0; b < Engine::kBands; ++b) r.band[b] = std::max (r.band[b], e.takeBandReduction (b));
         r.wide = std::max (r.wide, e.takeWideReduction());
     }
@@ -62,6 +66,31 @@ static double truePeak (const std::vector<float>& x)
         }
     }
     return std::max (peak, sample);
+}
+
+/** The readings for the display: at each sample over the ceiling, do they tell what it took to bring it down, there and then? */
+static void readings (const Result& r, float ceiling, double depth, bool selective)
+{
+    long over = 0, missed = 0;
+    double needed = 0, total = 0, limiter = 0, clip = 0;
+    const int n = (int) r.whole.size();
+    for (int i = 0; i < n; ++i)
+    {
+        limiter = std::max (limiter, -dB ((1 - r.whole[(size_t) i]) * (1 - r.part[(size_t) i])));
+        clip = std::max (clip, -dB (1 - r.clipped[(size_t) i]));
+        total = std::max (total, -dB ((1 - r.whole[(size_t) i]) * (1 - r.part[(size_t) i]) * (1 - r.clipped[(size_t) i])));
+        const double need = dB (std::max (std::abs (r.driven[0][(size_t) i]), std::abs (r.driven[1][(size_t) i])) / ceiling);
+        if (need < 0.05 || i < 2 || i + 2 >= n) continue;
+        ++over; needed = std::max (needed, need);
+        double told = 0;
+        for (int j = i - 2; j <= i + 2; ++j) told = std::max (told, -dB ((1 - r.whole[(size_t) j]) * (1 - r.part[(size_t) j]) * (1 - r.clipped[(size_t) j])));
+        missed += told < need - 0.1;
+    }
+    std::printf ("      %s, clip %.0f dB: up to %.2f dB over; told: limiter %.2f dB, clip %.2f dB, both %.2f dB; %ld of %ld samples not told\n",
+                 selective ? "selective" : "transparent", depth, needed, limiter, clip, total, missed, over);
+    check (over > 50 && missed == 0, "the readings tell what each peak loses, at the sample where it loses it");
+    check (depth > 0 ? clip > 0.1 && clip < depth + 0.01 : clip == 0, "the clip is told apart, and never more than its depth");
+    if (! selective) check (total < needed + 0.6, "and no more than the peaks lose");
 }
 
 static Stereo ensemble (double sr, double seconds, float level)
@@ -209,6 +238,7 @@ static void transparentStyle (float ceiling)
             under[k] = heard (q.driven, q.out, sr); level[k] = -dB (1 - q.wide); loud_[k] = loudnessOf (q.driven, sr) - loudnessOf (q.out, sr);
             std::printf ("      smoothness %.0f%%, clip %.0f dB: at worst %.1f dB over the masking threshold, the level %.2f dB down at most, %.2f LU lost\n", 100 * sets[k].smoothness, -dB (sets[k].clip), under[k], level[k], loud_[k]);
             check (std::max (truePeak (q.out[0]), truePeak (q.out[1])) <= ceiling * 1.0024, "true peak under the ceiling");
+            readings (q, ceiling, -dB (sets[k].clip), false);
         }
         check (under[0] < -5 && under[1] < -10 && under[1] < under[0], "what it adds stays under what the music hides");
         check (under[2] < 0 && loud_[2] < loud_[1], "a clip gives loudness back, and stays under it too");
@@ -417,6 +447,7 @@ int main (int argc, char** argv)
                                  over, dB (tp), -dB (1 - depth), limited[1], limited[0]);
                     check (dB (tp) <= -1.0 + 0.02, "true peak under the ceiling");
                 }
+                readings (q, ceiling, on ? 3.0 : 0.0, true);
             }
             check (-dB (1 - depth) > 1.0 && -dB (1 - depth) < 3.005 && limited[1] > limited[0] + 1.0, "the clipper takes its depth and no more, and the limiter has less to do");
         }

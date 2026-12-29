@@ -10,34 +10,102 @@ float toDb (float reduction) { return -juce::Decibels::gainToDecibels (juce::jma
 //==============================================================================
 ReliefView::ReliefView (LimiterProcessor& p) : processor (p)
 {
-    re.resize (kSize); im.resize (kSize); window.resize (kSize);
-    for (int i = 0; i < kSize; ++i) window[(size_t) i] = 0.5f - 0.5f * std::cos (juce::MathConstants<float>::twoPi * (float) i / kSize);
+    const auto hann = [] (int i, int n) { return 0.5f - 0.5f * std::cos (juce::MathConstants<float>::twoPi * (float) i / (float) n); };
+    for (int i = 0; i < kSize; ++i) window[(size_t) i] = hann (i, kSize);
+    for (int i = 0; i < kLong; ++i) longWindow[(size_t) i] = hann (i, kLong);
     level.fill (-120.0f);
     taken.fill (0.0f);
-    setInterceptsMouseClicks (false, false);
     setOpaque (true);
+}
+
+void ReliefView::listen (const float* x, int n)
+{
+    const int wanted = juce::jmax (1, juce::roundToInt (processor.getSampleRate() / 48000.0));
+    if (wanted != factor)
+    {
+        factor = wanted;
+        phase = 0;
+        narrow.assign (factor > 1 ? (size_t) (48 * factor) : 0, 0.0f);
+        tail.assign (2 * narrow.size(), 0.0f);
+        float sum = 0.0f;
+        for (size_t i = 0; i < narrow.size(); ++i)
+        {
+            const float d = (float) i - 0.5f * (float) (narrow.size() - 1), a = juce::MathConstants<float>::twoPi * 0.4583f / (float) factor;   // 22 kHz
+            sum += narrow[i] = std::sin (a * d) / d * (0.5f - 0.5f * std::cos (juce::MathConstants<float>::twoPi * ((float) i + 0.5f) / (float) narrow.size()));
+        }
+        for (auto& v : narrow) v /= sum;
+    }
+    const auto keep = [this] (float v) { history[(size_t) writePos] = v; writePos = (writePos + 1) % kLong; };
+    if (factor == 1) { for (int i = 0; i < n; ++i) keep (x[i]); return; }
+    const int taps = (int) narrow.size();
+    for (int i = 0; i < n; ++i)
+    {
+        phase = (phase + 1) % taps;
+        tail[(size_t) phase] = tail[(size_t) (phase + taps)] = x[i];
+        if (phase % factor != 0) continue;
+        const float* from = tail.data() + phase + 1;
+        float v = 0.0f;
+        for (int k = 0; k < taps; ++k) v += from[k] * narrow[(size_t) k];
+        keep (v);
+    }
+}
+
+/** The power in each sixth of an octave, from two transforms: a long one, which tells the low notes
+    apart, and one half as long above them, which follows the music more closely. */
+void ReliefView::analyse()
+{
+    const double rate = juce::jmax (1.0, processor.getSampleRate() / factor);
+    Relief::Line low {};
+    for (const bool slow : { true, false })
+    {
+        const int size = slow ? kLong : kSize;
+        const auto& shape = slow ? longWindow : window;
+        for (int i = 0; i < size; ++i)
+        {
+            re[(size_t) i] = history[(size_t) ((writePos + kLong - size + i) % kLong)] * shape[(size_t) i];
+            im[(size_t) i] = 0.0f;
+        }
+        (slow ? longFft : fft).forward (re.data(), im.data());
+        const int half = size / 2;
+        const double bin = rate / size;   // a note is no narrower than that
+        double sum = 0.0;
+        for (int k = 0; k < half; ++k)   // all the power up to the edge between this bin and the next
+        {
+            sum += (double) re[(size_t) k] * re[(size_t) k] + (double) im[(size_t) k] * im[(size_t) k];
+            sums[(size_t) k] = (float) (sum * 16.0 / 1.5 / ((double) size * size));   // a full-scale sine reads 0 dB
+        }
+        const auto upTo = [&] (double hz)
+        {
+            const double at = juce::jlimit (0.0, half - 1.001, hz * size / rate - 0.5);
+            const auto k = (size_t) at;
+            return sums[k] + (sums[k + 1] - sums[k]) * (float) (at - (double) k);
+        };
+        for (int p = 0; p < kPoints; ++p)
+        {
+            const float hz = Relief::frequencyAt ((float) p / (float) (kPoints - 1));
+            const float mix = juce::jlimit (0.0f, 1.0f, std::log2 (hz / 140.0f));   // from the long one to the other between 140 and 280 Hz
+            if (slow ? mix >= 1.0f : mix <= 0.0f) continue;
+            const float now = 10.0f * std::log10 (juce::jmax (0.0f, upTo (juce::jmax (hz * 1.059, hz + bin)) - upTo (juce::jmin (hz * 0.944, hz - bin))) + 1.0e-12f);
+            if (slow) { low[(size_t) p] = now; if (mix > 0.0f) continue; }
+            const float both = slow ? now : mix < 1.0f ? low[(size_t) p] + mix * (now - low[(size_t) p]) : now;
+            auto& l = level[(size_t) p];
+            l = both > l ? l + 0.6f * (both - l) : juce::jmax (both, l - 2.0f);
+        }
+    }
 }
 
 void ReliefView::refresh()
 {
     float chunk[2048];
     int got, total = 0;
-    while ((got = processor.readScope (chunk, 2048)) > 0)
-    {
-        for (int i = 0; i < got; ++i) { history[(size_t) writePos] = chunk[i]; writePos = (writePos + 1) % kSize; }
-        total += got;
-    }
+    while ((got = processor.readScope (chunk, 2048)) > 0) { listen (chunk, got); total += got; }
 
-    wideNow = toDb (processor.engine.takeWideReduction());
-    wideShown = juce::jmax (wideNow, wideShown * 0.86f);
-    clipNow = toDb (processor.engine.takeClipReduction());
-    mostSelective = 0.0f;
+    wideShown = juce::jmax (toDb (processor.engine.takeWideReduction()), wideShown * 0.86f);
     int where = 0; float most = 0.0f; bool side = false;
     for (int b = 0; b < limiter::Engine::kBands; ++b)
     {
         // In stereo the middle and the sides of a band lose the same.
         const float m = toDb (processor.engine.takeBandReduction (b)), s = toDb (processor.engine.takeSideReduction (b));
-        mostSelective = juce::jmax (mostSelective, m, s);
         if (juce::jmax (m, s) > most) { most = juce::jmax (m, s); where = b; side = s > m; }
         bands[(size_t) b] = juce::jmax (m, bands[(size_t) b] * 0.86f);
         sides[(size_t) b] = juce::jmax (s, sides[(size_t) b] * 0.86f);
@@ -46,31 +114,7 @@ void ReliefView::refresh()
     // Nothing plays: the landscape stands still, and costs nothing.
     silent = total > 0 ? 0 : juce::jmin (silent + 1, 1000);
     if (silent > 8) { lastPush = 0.0; return; }
-
-    if (total > 0)
-    {
-        for (int i = 0; i < kSize; ++i)
-        {
-            re[(size_t) i] = history[(size_t) ((writePos + i) % kSize)] * window[(size_t) i];
-            im[(size_t) i] = 0.0f;
-        }
-        fft.forward (re.data(), im.data());
-        const double rate = juce::jmax (1.0, processor.getSampleRate());
-        for (int p = 0; p < kPoints; ++p)
-        {
-            // power in a sixth of an octave, tilted so that music looks level
-            const double hz = Relief::kLow * std::pow ((double) Relief::kHigh / Relief::kLow, (double) p / (kPoints - 1));
-            const double lo = hz * 0.944 * kSize / rate, hi = hz * 1.059 * kSize / rate;
-            double power = 0.0;
-            int count = 0;
-            for (int k = juce::jmax (1, (int) std::floor (lo)); k <= juce::jmin (kSize / 2 - 1, (int) std::ceil (hi)); ++k, ++count)
-                power += (double) re[(size_t) k] * re[(size_t) k] + (double) im[(size_t) k] * im[(size_t) k];
-            if (count > 0) power *= juce::jmax (1.0, hi - lo) / count;
-            const float now = (float) (10.0 * std::log10 (power * 16.0 / ((double) kSize * kSize) + 1.0e-12));
-            auto& l = level[(size_t) p];
-            l = now > l ? l + 0.6f * (now - l) : juce::jmax (now, l - 2.0f);
-        }
-    }
+    if (total > 0) analyse();
 
     // The crest in front: height from the level, and above it what is taken there.
     Relief::Line height;
@@ -80,7 +124,7 @@ void ReliefView::refresh()
     {
         const float a = level[(size_t) juce::jmax (0, p - 1)], b = level[(size_t) p], c = level[(size_t) juce::jmin (kPoints - 1, p + 1)];
         height[(size_t) p] = 0.88f * std::pow (juce::jlimit (0.0f, 1.0f, (0.25f * a + 0.5f * b + 0.25f * c + 66.0f) / 60.0f), 1.6f);
-        const float hz = Relief::kLow * std::pow (Relief::kHigh / Relief::kLow, (float) p / (float) (kPoints - 1));
+        const float hz = Relief::frequencyAt ((float) p / (float) (kPoints - 1));
         while (band < nb - 2 && processor.engine.bandCentre (band + 1) < hz) ++band;
         const float f0 = processor.engine.bandCentre (band), f1 = processor.engine.bandCentre (band + 1);
         const float t = juce::jlimit (0.0f, 1.0f, std::log (juce::jmax (hz, 1.0f) / f0) / std::log (f1 / f0));
@@ -115,7 +159,8 @@ void ReliefView::paint (juce::Graphics& g)
     const float scale = juce::jlimit (1.0f, 1.5f, g.getInternalContext().getPhysicalPixelScaleFactor());
     const int pw = juce::roundToInt (w * scale), ph = juce::roundToInt (h * scale);
     if (picture.getWidth() != pw || picture.getHeight() != ph) picture = juce::Image (juce::Image::ARGB, pw, ph, true, juce::SoftwareImageType());
-    relief.draw (picture, isMorning() ? Relief::morning() : Relief::dusk(), (float) step, groundY * 0.585f * scale, (groundY + 14.0f) * scale, scale);
+    const float horizonY = juce::jmax (groundY * 0.585f, (kClear + 0.4f * groundY) / 1.4f);   // the furthest crests stay under the figures
+    relief.draw (picture, isMorning() ? Relief::morning() : Relief::dusk(), (float) step, horizonY * scale, (groundY + 14.0f) * scale, scale);
     g.drawImage (picture, getLocalBounds().toFloat());
 
     // the ground rises to meet the foot of the mountains
@@ -123,13 +168,38 @@ void ReliefView::paint (juce::Graphics& g)
     g.setGradientFill (juce::ColourGradient (earth.withAlpha (0.0f), 0.0f, groundY - 70.0f, earth, 0.0f, groundY + 16.0f, false));
     g.fillRect (0.0f, groundY - 70.0f, w, h - groundY + 70.0f);
 
-    g.setFont (font (12.0f, 500));
-    g.setColour (ground().dim);
-    for (float hz : { 50.0f, 100.0f, 200.0f, 500.0f, 1000.0f, 2000.0f, 5000.0f, 10000.0f })
+    const auto named = [] (float hz) { return hz < 1000.0f ? juce::String (juce::roundToInt (hz)) : juce::String (juce::roundToInt (hz / 1000.0f)) + "k"; };
+    const float airY = groundY * 0.56f;
+    for (float hz : { 20.0f, 50.0f, 100.0f, 200.0f, 500.0f, 1000.0f, 2000.0f, 5000.0f, 10000.0f, 20000.0f })
     {
-        const float x = Relief::place (hz) * w;
-        if (x < 20.0f || x > w - 30.0f) continue;
-        g.drawText (hz < 1000.0f ? juce::String ((int) hz) : juce::String ((int) (hz / 1000.0f)) + " k", juce::Rectangle<float> (x - 25.0f, groundY + 8.0f, 50.0f, 16.0f), juce::Justification::centred);
+        const float x = std::round (Relief::place (hz) * w);
+        const auto line = ground().text.withAlpha (0.16f);
+        g.setGradientFill (juce::ColourGradient (line.withAlpha (0.0f), 0.0f, airY, line, 0.0f, groundY, false));
+        g.fillRect (x, airY, 1.0f, groundY + 4.0f - airY);
+        const bool end = hz < 21.0f || hz > 19999.0f;
+        g.setFont (font (12.5f, end ? 600 : 500));
+        g.setColour (end ? ground().text : ground().dim);
+        g.drawText (named (hz) + (end ? "Hz" : ""), juce::Rectangle<float> (x - 27.0f, groundY + 9.0f, 54.0f, 16.0f), juce::Justification::centred);
+    }
+
+    if (pointed.x >= 0.0f)
+    {
+        const float hz = Relief::frequencyAt (pointed.x / w);
+        if (hz >= 19.0f && hz <= 21000.0f)
+        {
+            const int p = juce::jlimit (0, kPoints - 1, juce::roundToInt (pointed.x / w * (float) (kPoints - 1)));
+            const float loud = level[(size_t) p];
+            const auto t = (hz < 1000.0f ? juce::String (juce::roundToInt (hz)) + " Hz" : juce::String (hz / 1000.0f, hz < 10000.0f ? 2 : 1) + " kHz") + (loud > -90.0f ? "   " + number (loud, 0) + " dB" : juce::String());
+            const auto f = font (13.0f, 600);
+            const float tw = widthOf (f, t) + 20.0f, tx = juce::jlimit (4.0f, w - tw - 4.0f, pointed.x - tw * 0.5f), ty = juce::jlimit (airY, groundY - 26.0f, pointed.y - 34.0f);
+            g.setColour (sky().text.withAlpha (0.55f));
+            g.fillRect (pointed.x, airY, 1.0f, groundY + 4.0f - airY);
+            g.setColour (sky().bg.withAlpha (0.85f));
+            g.fillRoundedRectangle (tx, ty, tw, 24.0f, 12.0f);
+            g.setColour (sky().text);
+            g.setFont (f);
+            g.drawText (t, juce::Rectangle<float> (tx, ty, tw, 24.0f), juce::Justification::centred);
+        }
     }
 
     if (markDb > 0.0f)
@@ -155,17 +225,11 @@ Readings::Readings (LimiterProcessor& p) : processor (p)
     setMouseCursor (juce::MouseCursor::PointingHandCursor);
 }
 
-void Readings::refresh (float takenDb, float clipDb)
-{
-    taken = juce::jmax (takenDb, taken * 0.90f);
-    clip = juce::jmax (clipDb, clip * 0.90f);
-    if (++since % 3 == 0) repaint();     // ten times a second: figures one can read
-}
-
 void Readings::mouseUp (const juce::MouseEvent&)
 {
     peakMax = -100.0f;
     processor.loudness.requestReset();
+    processor.trace.forget();
 }
 
 void Readings::paint (juce::Graphics& g)
@@ -184,19 +248,8 @@ void Readings::paint (juce::Graphics& g)
     g.drawText ("LUFS integrated", juce::Rectangle<float> (3.0f, 64.0f, 180.0f, 18.0f), juce::Justification::centredLeft);
 
     struct One { const char* name; juce::String value; juce::Colour colour; };
-    std::vector<One> all { { "Short-term", shown (processor.loudness.shortTerm, "LUFS"), ink.text }, { "Range", shown (processor.loudness.range, "LU"), ink.text },
+    const std::vector<One> all { { "Short-term", shown (processor.loudness.shortTerm, "LUFS"), ink.text }, { "Range", shown (processor.loudness.range, "LU"), ink.text },
                            { "True peak", shown (peakMax, "dBTP"), ink.text } };
-    if (processor.riding()) all.push_back ({ "Raised", "+" + number (processor.rider.gain()) + " dB", ink.raised });
-    if (processor.state.getRawParameterValue ("style")->load() < 0.5f)
-    {
-        all.push_back ({ "Peaks", number (-clip) + " dB", ink.clipped });
-        all.push_back ({ "Level", number (-taken) + " dB", ink.wide });
-    }
-    else
-    {
-        all.push_back ({ "Taken", number (-taken) + " dB", ink.cut });
-        if (processor.state.getRawParameterValue ("clip")->load() > 0.0f) all.push_back ({ "Clipped", number (-clip) + " dB", ink.clipped });
-    }
     const float each = juce::jmin (112.0f, ((float) getWidth() - 196.0f) / (float) all.size());
     float x = 196.0f;
     for (const auto& one : all)
@@ -298,104 +351,297 @@ void PeakView::paint (juce::Graphics& g)
 }
 
 //==============================================================================
-HistoryView::HistoryView()
+namespace { constexpr int kSpans[] { 10, 30, 60 }; }
+
+ReductionView::ReductionView (LimiterProcessor& p)
+    : processor (p), span ({ "10 s", "30 s", "60 s" }, { "Shows the last 10 seconds", "Shows the last 30 seconds", "Shows the last minute" }, true)
 {
-    setTooltip ("The last minute. From the top: what was taken, in violet off the peaks, in yellow off the whole signal, in orange by the bands. At the bottom, the peaks that came out. The green line is the gain given to quiet passages.");
+    setTooltip ("What the limiter and the clipper take, to the same scale, over the last seconds. Behind the limiter, the peaks that come out. Click to start the maximums again.");
+    addAndMakeVisible (span);
+    for (int i = 0; i < 3; ++i) if (processor.seconds >= kSpans[i]) span.setIndex (i);
+    span.onChange = [this] { processor.seconds = kSpans[span.index()]; repaint(); };
 }
 
-void HistoryView::add (const Moment& m, double now)
+void ReductionView::resized() { const int w = span.idealWidth(); span.setBounds (getWidth() - kFigures - w + 13, -4, w, 26); }
+void ReductionView::mouseUp (const juce::MouseEvent&) { processor.trace.forget(); repaint(); }
+
+float ReductionView::deepFor (float limiterDb, float clipperDb, float clipperShare)
 {
-    gathered.selective = juce::jmax (gathered.selective, m.selective);
-    gathered.wide = juce::jmax (gathered.wide, m.wide);
-    gathered.clip = juce::jmax (gathered.clip, m.clip);
-    gathered.out = juce::jmax (gathered.out, m.out);
-    gathered.raised = m.raised;
-    if (last <= 0.0 || now - last > 1.0) last = now - 1.01 * kEvery;   // it starts, or starts again: the time between is not drawn
-    if (now - last < kEvery) return;
-    for (; now - last >= kEvery; last += kEvery) { moments[(size_t) pos] = gathered; pos = (pos + 1) % kPoints; }
-    gathered = {};
+    for (float deep : { 3.0f, 6.0f, 12.0f }) if (limiterDb <= 0.95f * deep && clipperDb <= 0.95f * deep * clipperShare) return deep;
+    return 24.0f;
+}
+
+ReductionView::Lanes ReductionView::lanes() const
+{
+    constexpr float gap = 8.0f, foot = 16.0f, strip = 22.0f, rise = 32.0f;
+    Lanes l;
+    float y = (float) kHead, room = (float) (getHeight() - kHead) - foot - gap;
+    const bool clipping = processor.state.getRawParameterValue ("clip")->load() > 0.0f, riding = processor.riding();
+    if (riding) room -= rise + gap;
+    l.clipper.height = clipping ? std::round (room * 0.36f) : strip;
+    l.limiter = { y, room - l.clipper.height, 6.0f };
+    l.clipper.y = y + l.limiter.height + gap;
+    if (riding) l.raised = { l.clipper.y + l.clipper.height + gap, rise, 12.0f };
+    const float share = l.clipper.height / l.limiter.height;
+    l.limiter.deep = deepFor (deepLimiter, clipping ? deepClipper : 0.0f, share);
+    l.clipper.deep = l.limiter.deep * share;
+    return l;
+}
+
+void ReductionView::refresh()
+{
+    const auto& trace = processor.trace;
+    const auto written = (int64_t) trace.written();
+    const double now = juce::Time::getMillisecondCounterHiRes() * 0.001, before = shownEnd;
+    shownEnd += (now - lastTime) / limiter::Trace::kEvery;
+    lastTime = now;
+    shownEnd = juce::jlimit ((double) juce::jmax ((int64_t) 0, written - 15), (double) written, shownEnd);
+
+    // the meters: up at once, down gently; the figures: the most of the last moments, ten times a second
+    float limiterNew = 0.0f, clipperNew = 0.0f, limiterHeld = 0.0f, clipperHeld = 0.0f;
+    for (int64_t i = juce::jmax (seen, written - 100); i < written; ++i) { const auto m = trace.at (i); limiterNew = juce::jmax (limiterNew, m.limiter); clipperNew = juce::jmax (clipperNew, m.clipper); raisedNow = m.raised; }
+    const bool still = seen == written;
+    seen = written;
+    limiterNow = juce::jmax (limiterNew, limiterNow * 0.80f - 0.01f, 0.0f);
+    clipperNow = juce::jmax (clipperNew, clipperNow * 0.80f - 0.01f, 0.0f);
+    if (++turn % 3 == 0)
+    {
+        for (int64_t i = written - 50; i < written; ++i) { const auto m = trace.at (i); limiterHeld = juce::jmax (limiterHeld, m.limiter); clipperHeld = juce::jmax (clipperHeld, m.clipper); }
+        limiterFigure = limiterHeld;
+        clipperFigure = clipperHeld;
+    }
+    if (still && shownEnd == before && turn % 15 != 0) return;   // nothing plays: nothing moves
     repaint();
 }
 
-const HistoryView::Moment& HistoryView::ago (double seconds) const
-{
-    return moments[(size_t) ((pos + kPoints - 1 - juce::jlimit (0, kPoints - 1, (int) (seconds / kEvery))) % kPoints)];
-}
-
-void HistoryView::paint (juce::Graphics& g)
+void ReductionView::paint (juce::Graphics& g)
 {
     const auto& ink = ground();
-    const float w = (float) getWidth(), h = (float) getHeight();
+    const auto& trace = processor.trace;
+    const auto area = plot();
+    const float w = area.getWidth(), h = area.getHeight();
     const float scale = juce::jlimit (1.0f, 2.0f, g.getInternalContext().getPhysicalPixelScaleFactor());
     const int pw = juce::jmax (1, juce::roundToInt (w * scale)), ph = juce::jmax (1, juce::roundToInt (h * scale));
     if (picture.getWidth() != pw || picture.getHeight() != ph) picture = juce::Image (juce::Image::ARGB, pw, ph, true, juce::SoftwareImageType());
 
-    // Written pixel by pixel: ten times lighter than as many small rectangles.
-    juce::Path gain;
+    // What each column shows. The columns are tied to the slices, not to the window: they scroll without shimmering.
+    const double per = processor.seconds / limiter::Trace::kEvery / pw;
+    const auto endColumn = (int64_t) std::floor (shownEnd / per);
+    std::vector<limiter::Trace::Moment> columns ((size_t) pw);
+    deepLimiter = deepClipper = 0.0f;
+    for (int x = 0; x < pw; ++x)
     {
-        const auto field = ground().bg.overlaidWith (ink.field);
-        const auto solid = [&field] (juce::Colour c) { return field.overlaidWith (c).getPixelARGB(); };
-        const auto back = solid ({}), peak = solid (ink.dim.withMultipliedAlpha (0.35f)), violet = solid (ink.clipped), orange = solid (ink.cut), yellow = solid (ink.wide);
-        juce::Image::BitmapData to (picture, juce::Image::BitmapData::writeOnly);
-        bool drawing = false;
-        for (int x = 0; x < pw; ++x)
+        const auto column = endColumn - (pw - x);
+        const auto from = (int64_t) std::floor ((double) column * per), end = juce::jmax (from + 1, (int64_t) std::floor ((double) (column + 1) * per));
+        auto& m = columns[(size_t) x];
+        for (auto i = from; i < end; ++i)
         {
-            // every moment under this column counts: a short peak must not fall between two
-            const int from = x * kPoints / pw, end = juce::jmax (from + 1, (x + 1) * kPoints / pw);
-            Moment m;
-            for (int i = from; i < end; ++i)
+            const auto n = trace.at (i);
+            m.limiter = juce::jmax (m.limiter, n.limiter); m.whole = juce::jmax (m.whole, n.whole); m.clipper = juce::jmax (m.clipper, n.clipper);
+            m.out = juce::jmax (m.out, n.out); m.raised = n.raised;
+        }
+        deepLimiter = juce::jmax (deepLimiter, m.limiter);
+        deepClipper = juce::jmax (deepClipper, m.clipper);
+    }
+    const auto l = lanes();
+    const bool clipping = processor.state.getRawParameterValue ("clip")->load() > 0.0f, riding = l.raised.height > 0.0f, banded = processor.state.getRawParameterValue ("style")->load() > 0.5f;
+
+    // Written pixel by pixel: ten times lighter than as many small rectangles.
+    const auto field = ink.bg.overlaidWith (ink.field);
+    {
+        const auto over = [&field] (juce::Colour c, float alpha) { return field.overlaidWith (c.withMultipliedAlpha (alpha)).getPixelARGB(); };
+        const auto none = ink.bg.getPixelARGB(), back = field.getPixelARGB(), music = over (ink.text, 0.11f);
+        juce::Image::BitmapData to (picture, juce::Image::BitmapData::writeOnly);
+        const auto at = [&to] (int x, int y) { return reinterpret_cast<juce::PixelARGB*> (to.getPixelPointer (x, y)); };
+        for (int y = 0; y < ph; ++y) for (int x = 0; x < pw; ++x) at (x, y)->set (none);
+        const auto px = [&] (float y) { return juce::jlimit (0, ph, juce::roundToInt ((y - area.getY()) * scale)); };
+        const int edge = juce::jmax (1, juce::roundToInt (1.5f * scale));
+
+        // One lane: `deep` hangs from its top, `inner` of it in a fuller colour, with a clear edge that goes from one column to the next.
+        const auto hang = [&] (const Lane& lane, juce::Colour colour, auto deepAt, auto innerAt, auto backAt)
+        {
+            const int top = px (lane.y), bottom = px (lane.y + lane.height);
+            const auto soft = over (colour, 0.42f), full = over (colour, 0.80f), line = over (colour.brighter (0.25f), 1.0f);
+            const auto pixels = [&] (float dB) { return top + juce::jlimit (0, bottom - top, juce::roundToInt (dB / lane.deep * (float) (bottom - top))); };
+            int last = -1;
+            for (int x = 0; x < pw; ++x)
             {
-                const auto& n = moments[(size_t) ((pos + i) % kPoints)];
-                m.selective = juce::jmax (m.selective, n.selective); m.wide = juce::jmax (m.wide, n.wide); m.clip = juce::jmax (m.clip, n.clip);
-                m.out = juce::jmax (m.out, n.out); m.raised = n.raised;
+                const auto& m = columns[(size_t) x];
+                const int d = pixels (deepAt (m)), i = pixels (innerAt (m)), behind = backAt (m, top, bottom);
+                for (int y = top; y < bottom; ++y) at (x, y)->set (y < i ? full : y < d ? soft : y >= behind ? music : back);
+                if (last < 0) last = d;
+                if (d > top || last > top) for (int y = juce::jmax (top, juce::jmin (d, last) - edge); y < juce::jmin (bottom, juce::jmax (d, last)); ++y) at (x, y)->set (line);
+                last = d;
             }
-            const auto deep = [ph] (float dB) { return juce::roundToInt ((float) ph * juce::jlimit (0.0f, 1.0f, dB / kDeep)); };
-            const int a = deep (m.clip), b = deep (m.clip + m.selective), c = deep (m.clip + m.selective + m.wide);
-            const int top = ph - juce::roundToInt ((float) ph * 0.8f * juce::jlimit (0.0f, 1.0f, (m.out + 40.0f) / 40.0f));
-            for (int y = 0; y < ph; ++y)
-                reinterpret_cast<juce::PixelARGB*> (to.getPixelPointer (x, y))->set (y < a ? violet : y < b ? orange : y < c ? yellow : y >= top ? peak : back);
-            if (riding && m.out > -99.0f)
+        };
+        hang (l.limiter, ink.cut, [] (const auto& m) { return m.limiter; }, [] (const auto& m) { return m.whole; },
+              [] (const auto& m, int top, int bottom) { return bottom - juce::roundToInt ((float) (bottom - top) * 0.72f * juce::jlimit (0.0f, 1.0f, (m.out + 42.0f) / 42.0f)); });
+        hang (l.clipper, ink.clipped, [] (const auto& m) { return m.clipper; }, [] (const auto&) { return 0.0f; }, [] (const auto&, int, int bottom) { return bottom; });
+        if (riding)
+        {
+            const int top = px (l.raised.y), bottom = px (l.raised.y + l.raised.height);
+            const auto soft = over (ink.raised, 0.34f), line = over (ink.raised, 1.0f);
+            for (int x = 0; x < pw; ++x)
             {
-                const float px = (float) x / scale, y = h - 2.0f - (h - 4.0f) * juce::jlimit (0.0f, 1.0f, m.raised / kRaise);
-                if (drawing) gain.lineTo (px, y); else gain.startNewSubPath (px, y);
-                drawing = true;
+                const auto& m = columns[(size_t) x];
+                const int y0 = bottom - juce::roundToInt ((float) (bottom - top) * juce::jlimit (0.0f, 1.0f, m.raised / l.raised.deep));
+                for (int y = top; y < bottom; ++y) at (x, y)->set (y >= y0 && y0 < bottom ? (y < y0 + edge ? line : soft) : back);
             }
-            else drawing = false;
         }
     }
-    juce::Graphics::ScopedSaveState clipped (g);
-    juce::Path frame;
-    frame.addRoundedRectangle (getLocalBounds().toFloat(), 6.0f);
-    g.reduceClipRegion (frame);
-    g.drawImage (picture, getLocalBounds().toFloat());
-    g.setColour (ink.raised);  g.strokePath (gain, juce::PathStrokeType (1.6f));
+    g.drawImage (picture, area);
 
-    if (pointed < 0.0f) return;
-    const double seconds = juce::jlimit (0.0, kSpan, (1.0 - (double) pointed / w) * kSpan);
-    const auto& m = ago (seconds);
-    juce::String text = juce::String (juce::roundToInt (seconds)) + " s ago: ";
-    if (m.out <= -99.0f) text << "nothing";
+    const float side = area.getRight();
+    if (pointed.x >= 0.0f && pointed.x < w && pointed.y >= area.getY())
+    {
+        // the moment under the mouse, in the place of the title
+        const auto& m = columns[(size_t) juce::jlimit (0, pw - 1, (int) (pointed.x * scale))];
+        const auto f = font (13.0f, 600);
+        g.setFont (f);
+        float x = 0.0f;
+        const auto say = [&] (juce::Colour c, const juce::String& t, float gap) { g.setColour (c); g.drawText (t, juce::Rectangle<float> (x, 0.0f, 260.0f, 18.0f), juce::Justification::centredLeft); x += widthOf (f, t) + gap; };
+        say (ink.dim, number ((1.0f - pointed.x / w) * (float) processor.seconds) + " s ago", 16.0f);
+        if (m.out <= -99.0f) say (ink.dim, "nothing", 0.0f);
+        else
+        {
+            say (ink.cut, "Limiter " + number (-m.limiter) + " dB", 6.0f);
+            if (m.limiter > 0.05f && ! banded) say (ink.dim, "(whole signal " + number (-m.whole) + ")", 16.0f); else x += 10.0f;
+            if (clipping || m.clipper > 0.05f) say (ink.clipped, "Clipper " + number (-m.clipper) + " dB", 16.0f);
+            if (riding) say (ink.raised, "Raised +" + number (m.raised) + " dB", 16.0f);
+            say (ink.text, "Peak " + number (m.out) + " dBTP", 0.0f);
+        }
+        g.setColour (ink.text.withAlpha (0.7f));
+        g.fillRect (pointed.x, area.getY(), 1.0f, (riding ? l.raised.y + l.raised.height : l.clipper.y + l.clipper.height) - area.getY());
+    }
     else
     {
-        text << number (-(m.selective + m.wide)) << " dB";
-        if (m.clip > 0.05f) text << ", clip " << number (-m.clip) << " dB";
-        if (riding) text << ", raised " << number (m.raised) << " dB";
-        text << ", peak " << number (m.out) << " dB";
+        // the title, and what the two tints of the limiter are
+        g.setFont (font (13.0f, 600));
+        g.setColour (ink.text);
+        g.drawText ("Reduction", juce::Rectangle<float> (0.0f, 0.0f, 90.0f, 18.0f), juce::Justification::centredLeft);
+        float x = 92.0f;
+        for (const auto& [tint, words] : { std::pair<float, const char*> { 0.80f, "whole signal" }, { 0.42f, banded ? "one band at most" : "peaks only" } })
+        {
+            g.setColour (field.overlaidWith (ink.cut.withMultipliedAlpha (tint)));
+            g.fillRoundedRectangle (x, 4.0f, 10.0f, 10.0f, 2.5f);
+            g.setColour (ink.dim);
+            g.setFont (font (12.5f, 500));
+            g.drawText (words, juce::Rectangle<float> (x + 15.0f, 0.0f, 120.0f, 18.0f), juce::Justification::centredLeft);
+            x += 15.0f + widthOf (font (12.5f, 500), words) + 18.0f;
+        }
     }
-    const auto f = font (12.0f, 600);
-    const float tw = widthOf (f, text) + 18.0f, tx = pointed + 10.0f + tw > w ? pointed - 10.0f - tw : pointed + 10.0f;
-    g.setColour (ink.text);
-    g.fillRect (pointed, 0.0f, 1.0f, h);
-    g.setColour (ink.bg.withAlpha (0.92f));
-    g.fillRoundedRectangle (tx, h * 0.5f - 11.0f, tw, 22.0f, 11.0f);
-    g.setColour (ink.text);
-    g.setFont (f);
-    g.drawText (text, juce::Rectangle<float> (tx, h * 0.5f - 11.0f, tw, 22.0f), juce::Justification::centred);
+
+    // seconds, and dB
+    const int every = processor.seconds <= 10 ? 2 : processor.seconds <= 30 ? 5 : 10;
+    const float foot = area.getBottom() - 14.0f;
+    g.setFont (font (11.5f, 500));
+    for (int s = every; s < processor.seconds; s += every)
+    {
+        const float at = std::round (side - w * (float) s / (float) processor.seconds);
+        g.setColour (ink.line.withMultipliedAlpha (0.45f));
+        g.fillRect (at, l.limiter.y, 1.0f, l.limiter.height);
+        g.fillRect (at, l.clipper.y, 1.0f, l.clipper.height);
+        g.setColour (ink.dim);
+        g.drawText (number ((float) -s, 0) + " s", juce::Rectangle<float> (at - 24.0f, foot, 48.0f, 14.0f), juce::Justification::centred);
+    }
+    g.setColour (ink.dim);
+    g.drawText ("now", juce::Rectangle<float> (side - 40.0f, foot, 40.0f, 14.0f), juce::Justification::centredRight);
+    const float step = l.limiter.deep <= 3.0f ? 1.0f : l.limiter.deep <= 6.0f ? 2.0f : l.limiter.deep <= 12.0f ? 3.0f : 6.0f;
+    const auto scaled = [&] (const Lane& lane)
+    {
+        for (float dB = 0.0f; dB < lane.deep - 0.2f * step; dB += step)
+        {
+            const float y = lane.y + lane.height * dB / lane.deep;
+            g.setColour (ink.line.withMultipliedAlpha (0.55f));
+            if (dB > 0.0f) g.fillRect (0.0f, std::round (y), w, 1.0f);
+            g.setColour (ink.dim);
+            g.drawText (number (-dB, 0), juce::Rectangle<float> (side + 20.0f, juce::jmax (lane.y - 1.0f, y - 7.0f), 24.0f, 14.0f), juce::Justification::centredLeft);
+        }
+    };
+    scaled (l.limiter);
+    if (clipping) scaled (l.clipper);
+
+    // the deepest moments, named
+    const auto name = [&] (const Lane& lane, auto deepAt, float least)
+    {
+        std::vector<bool> free ((size_t) pw, true);
+        const int around = juce::roundToInt (64.0f * scale), margin = juce::roundToInt (20.0f * scale);
+        const auto f = font (12.0f, 600);
+        g.setFont (f);
+        for (int n = 0; n < 6; ++n)
+        {
+            int best = -1; float most = least;
+            for (int c = margin; c < pw - margin; ++c) if (free[(size_t) c] && deepAt (columns[(size_t) c]) > most) { most = deepAt (columns[(size_t) c]); best = c; }
+            if (best < 0) return;
+            for (int c = juce::jmax (0, best - around); c < juce::jmin (pw, best + around); ++c) free[(size_t) c] = false;
+            const float y = juce::jmin (lane.y + lane.height * most / lane.deep + 1.0f, lane.y + lane.height - 16.0f);
+            const auto text = number (-most);
+            const float tw = widthOf (f, text) + 8.0f;
+            const juce::Rectangle<float> box ((float) best / scale - tw * 0.5f, y, tw, 15.0f);
+            g.setColour (field.withAlpha (0.72f));
+            g.fillRoundedRectangle (box, 4.0f);
+            g.setColour (ink.text);
+            g.drawText (text, box, juce::Justification::centred);
+        }
+    };
+    name (l.limiter, [] (const auto& m) { return m.limiter; }, juce::jmax (0.25f, 0.45f * deepLimiter));
+    if (clipping) name (l.clipper, [] (const auto& m) { return m.clipper; }, juce::jmax (0.25f, 0.45f * deepClipper));
+
+    // on the right: the meters to the scale of the lanes, and the figures
+    const auto meter = [&] (const Lane& lane, juce::Colour colour, float now, float most)
+    {
+        g.setColour (field);
+        g.fillRoundedRectangle (side + 6.0f, lane.y, 8.0f, lane.height, 3.0f);
+        const float deep = lane.height * juce::jlimit (0.0f, 1.0f, now / lane.deep), mark = lane.y + lane.height * juce::jlimit (0.0f, 1.0f, most / lane.deep);
+        g.setColour (colour);
+        if (deep >= 1.0f) g.fillRoundedRectangle (side + 6.0f, lane.y, 8.0f, deep, juce::jmin (3.0f, deep * 0.5f));
+        if (most > 0.05f) g.fillRect (side + 5.0f, juce::jmin (mark, lane.y + lane.height - 2.0f), 10.0f, 2.0f);
+    };
+    const float left = side + 52.0f, room = (float) getWidth() - left;
+    const auto figures = [&] (const Lane& lane, const char* title, juce::Colour colour, float now, float most, float size)
+    {
+        g.setColour (colour);
+        g.setFont (font (13.0f, 600));
+        g.drawText (title, juce::Rectangle<float> (left, lane.y - 2.0f, room, 16.0f), juce::Justification::centredLeft);
+        g.setColour (ink.text);
+        g.setFont (font (size, 300));
+        const auto text = number (-now);
+        g.drawText (text, juce::Rectangle<float> (left - 1.0f, lane.y + 14.0f, room, size + 2.0f), juce::Justification::centredLeft);
+        g.setFont (font (12.5f, 500));
+        g.setColour (ink.dim);
+        g.drawText ("dB", juce::Rectangle<float> (left + widthOf (font (size, 300), text) + 5.0f, lane.y + 14.0f, 24.0f, size * 1.12f), juce::Justification::bottomLeft);
+        const auto top = "max " + number (-most);
+        if (lane.height >= size + 34.0f) g.drawText (top, juce::Rectangle<float> (left, lane.y + 18.0f + size, room, 16.0f), juce::Justification::centredLeft);
+        else g.drawText (top, juce::Rectangle<float> (left, lane.y - 2.0f, room, 16.0f), juce::Justification::centredRight);
+    };
+    meter (l.limiter, ink.cut, limiterNow, trace.mostLimiter);
+    figures (l.limiter, "Limiter", ink.cut, limiterFigure, trace.mostLimiter, 34.0f);
+    if (clipping)
+    {
+        meter (l.clipper, ink.clipped, clipperNow, trace.mostClipper);
+        figures (l.clipper, "Clipper", ink.clipped, clipperFigure, trace.mostClipper, 24.0f);
+    }
+    else
+    {
+        g.setFont (font (13.0f, 600));
+        g.setColour (ink.clipped.withMultipliedAlpha (0.6f));
+        g.drawText ("Clipper", juce::Rectangle<float> (left, l.clipper.y, room, l.clipper.height), juce::Justification::centredLeft);
+        g.setColour (ink.dim);
+        g.drawText ("off", juce::Rectangle<float> (left, l.clipper.y, room, l.clipper.height), juce::Justification::centredRight);
+    }
+    if (riding)
+    {
+        g.setFont (font (13.0f, 600));
+        g.setColour (ink.raised);
+        g.drawText ("Raised", juce::Rectangle<float> (left, l.raised.y, room, l.raised.height), juce::Justification::centredLeft);
+        g.setColour (ink.text);
+        g.drawText ("+" + number (raisedNow) + " dB", juce::Rectangle<float> (left, l.raised.y, room, l.raised.height), juce::Justification::centredRight);
+    }
 }
 
 //==============================================================================
 LimiterEditor::LimiterEditor (LimiterProcessor& p)
-    : AudioProcessorEditor (p), processor (p), relief (p), readings (p), peaks (p),
+    : AudioProcessorEditor (p), processor (p), relief (p), readings (p), peaks (p), reductions (p),
       listen ({ "Master", "Original", "Delta" }, { "The final result", "The input signal, without the gain or the limiter", "Only what the limiter removes" }, true),
       slots ({ "A", "B" }, { "The first set of settings", "The second set of settings, to compare. It starts as a copy of the first." }, true),
       style ({ "Transparent", "Selective" },
@@ -410,7 +656,7 @@ LimiterEditor::LimiterEditor (LimiterProcessor& p)
 {
     setLookAndFeel (&groundLook);
     addAndMakeVisible (relief);
-    addAndMakeVisible (history);
+    addAndMakeVisible (reductions);
     for (auto* c : std::initializer_list<juce::Component*> { &readings, &peaks, &listen, &slots, &presets, &equal, &light })
     {
         c->setLookAndFeel (&skyLook);
@@ -495,7 +741,11 @@ LimiterEditor::LimiterEditor (LimiterProcessor& p)
 
     sendLookAndFeelChange();   // the sliders made their figures before they had this look
     setResizable (true, true);
-    setSize (1080, kSimple + (processor.advanced ? kAdvanced : 0));
+    // As it was left. The first time, as tall as it reads best, if the screen has the room.
+    int high = kUsual;
+    if (auto* screen = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay()) high = juce::jlimit (kLeast, kUsual, screen->userArea.getHeight() - 140);
+    const auto wanted = processor.windowSize.isOrigin() ? juce::Point<int> (1080, high) : processor.windowSize;
+    setSize (juce::jlimit (980, 2000, wanted.x), juce::jlimit (kLeast, 1300, wanted.y) + (processor.advanced ? kAdvanced : 0));
     showAdvanced (processor.advanced);
     startTimerHz (30);
 }
@@ -526,7 +776,7 @@ void LimiterEditor::showAdvanced (bool on)
     for (auto* c : std::initializer_list<juce::Component*> { &lift[0].slider, &lift[1].slider, &lift[2].slider, &lift[3].slider, &clip.slider, &softness.slider,
                                                              &spared.slider, &midSide, &releaseName, &release }) c->setVisible (on);
     const int height = getHeight() + (change ? (on ? kAdvanced : -kAdvanced) : 0);
-    setResizeLimits (980, 570 + extra, 2000, 1300 + extra);
+    setResizeLimits (980, kLeast + extra, 2000, 1300 + extra);
     setSize (getWidth(), height);
     resized();
     repaint();
@@ -581,9 +831,8 @@ void LimiterEditor::refresh()
     relief.refresh();
     const float peak = peaks.refresh();
     readings.notePeak (peak);
-    history.set (processor.riding());
-    if (relief.playing()) history.add ({ relief.selectiveDb(), relief.wideDb(), relief.clipDb(), processor.riding() ? processor.rider.gain() : 0.0f, peak }, juce::Time::getMillisecondCounterHiRes() * 0.001);
-    readings.refresh (relief.selectiveDb() + relief.wideDb(), relief.clipDb());
+    readings.refresh();
+    reductions.refresh();
     if (slots.index() != processor.slot) slots.setIndex (processor.slot);
 
     // What has no effect just now is dimmed.
@@ -633,6 +882,7 @@ void LimiterEditor::resized()
 {
     constexpr int side = 28;
     auto r = getLocalBounds();
+    processor.windowSize = { getWidth(), getHeight() - (processor.advanced ? kAdvanced : 0) };
     const auto middle = [] (juce::Rectangle<int> a, int height) { return a.withSizeKeepingCentre (a.getWidth(), height); };
 
     if (processor.advanced)
@@ -679,8 +929,9 @@ void LimiterEditor::resized()
     selectivity.setBounds (controls);
     style.setBounds (controls.getX() - 2, controls.getY() - 5, juce::jmin (218, controls.getWidth() + 2), 26);
     liftOn.setBounds (raise.getRight() - 34, raise.getY() - 1, 34, 20);
-    r.removeFromBottom (16);
-    history.setBounds (r.removeFromBottom (kHistory).reduced (side, 0));
+    r.removeFromBottom (18);
+    reductions.setBounds (r.removeFromBottom (juce::jlimit (196, 420, juce::roundToInt ((float) (getHeight() - (processor.advanced ? kAdvanced : 0)) * 0.31f))).reduced (side, 0));
+    r.removeFromBottom (4);
 
     relief.setBounds (r);
 

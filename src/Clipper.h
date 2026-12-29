@@ -196,6 +196,7 @@ public:
     void process (float& left, float& right, float keep, float floor, float softness) noexcept
     {
         float* io[2] = { &left, &right };
+        depthNow = 0.0f;
         if (++pos >= in[0].size) pos = 0;
         const float quiet = floor * 0.3f;   // lowest sample level that could hide a crest above the floor
         for (int c = 0; c < 2; ++c)
@@ -272,6 +273,8 @@ public:
 
     /** Deepest clip (0..1) since the last call. For the display. */
     float takeReduction() noexcept { return meter.exchange (0.0f, std::memory_order_relaxed); }
+    /** The same for the last sample given alone, which comes out delay() - kReach samples later. */
+    float reductionNow() const noexcept { return depthNow; }
 
 private:
     static constexpr float kHighest = 64.0f;   // keeps the sums of the smoother within 64 bits
@@ -339,6 +342,7 @@ private:
                 if (cut > 0.0f)
                 {
                     const float depth = cut / (beyond + at);
+                    depthNow = std::max (depthNow, depth);
                     if (depth > meter.load (std::memory_order_relaxed)) meter.store (depth, std::memory_order_relaxed);
                 }
             }
@@ -417,5 +421,6 @@ private:
     SlidingMax highest;
     GainSmoother level;
     std::atomic<float> meter { 0.0f };
+    float depthNow = 0.0f;
 };
 }

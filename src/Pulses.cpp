@@ -122,8 +122,8 @@ void Pulses::reset() noexcept
     unit = allDone;
     needAge = slowAge = 1 << 29;
     working = false;
-    raw.fill (0.0f);
-    found = nearly = from = to = shown = 0.0f;
+    course = unclipped = {};
+    found = nearly = plain = shown = 0.0f;
     before = 0.0f;
 }
 
@@ -248,7 +248,7 @@ void Pulses::study (int way) noexcept
     {
         bool any = false;
         for (int n = 0; n < size && ! any; ++n) any = l[n] != 0.0f || r[n] != 0.0f;
-        if (! any || ! f.known) { found = 0.0f; return; }
+        if (! any || ! f.known) { found = plain = 0.0f; return; }
     }
     const float *xl = signal[0].data() + first, *xr = signal[1].data() + first, *u = under.data() + first;
     for (int n = 0; n < size; ++n)
@@ -263,7 +263,7 @@ void Pulses::study (int way) noexcept
         return way == kPulsed - 1 ? (float) way + std::min (1.0f, (now - enough) / kTooMuch) : -1.0f;   // the slow reduction alone adds nothing: a held note stays pure
     };
     if (nearly < 0.0f) nearly = answer (std::max (margin, kClipMargin));
-    found = answer (margin);
+    found = plain = answer (margin);
     if (found > 0.0f && clip < 1.0f)
     {
         const float need = *std::max_element (wanted.begin() + (std::ptrdiff_t) first, wanted.begin() + (std::ptrdiff_t) first + size);
@@ -281,14 +281,19 @@ void Pulses::runUnit (int which) noexcept
     else study (which - studyFirst);
 }
 
+void Pulses::Course::next (float wayFound) noexcept
+{
+    raw[2] = raw[1]; raw[1] = raw[0]; raw[0] = wayFound;
+    from = to;
+    to = std::max ({ raw[0], raw[1], raw[2], from - kFall });   // back to the pulses alone, it goes slowly
+}
+
 /** A hop is complete. */
 void Pulses::turn() noexcept
 {
     while (unit < allDone) runUnit (unit++);
-    raw[2] = raw[1]; raw[1] = raw[0];
-    raw[0] = working ? std::max (0.0f, found) : 0.0f;
-    from = to;
-    to = std::max ({ raw[0], raw[1], raw[2], from - kFall });   // back to the pulses alone, it goes slowly
+    course.next (working ? std::max (0.0f, found) : 0.0f);
+    unclipped.next (working ? std::max (0.0f, plain) : 0.0f);
     hopPos = 0;
     ++turns;
 
@@ -315,7 +320,7 @@ void Pulses::turn() noexcept
         masking.forget();
         return;
     }
-    found = nearly = -1.0f;
+    found = nearly = plain = -1.0f;
     before = 0.0f;
     unit = 0;
 }
@@ -350,12 +355,13 @@ Pulses::Taken Pulses::process (float l, float r, float need, float target) noexc
     // --- the sample that goes out
     Taken taken;
     const size_t out = (size_t) (at (kDelay) + hopPos);
-    const float w = from + (to - from) * (float) hopPos / (float) hop;
+    const float along = (float) hopPos / (float) hop, w = course.from + (course.to - course.from) * along;
     shown = w;
     if (w > 0.0f || working)
     {
         const int j = std::min ((int) w, kWays - 2);
-        const float a = w - (float) j, slow = (kPart[j] + a * (kPart[j + 1] - kPart[j])) * under[out];
+        const auto slowAt = [&] (float way_) { const int k = std::min ((int) way_, kWays - 2); return (kPart[k] + (way_ - (float) k) * (kPart[k + 1] - kPart[k])) * under[out]; };
+        const float a = w - (float) j, slow = slowAt (w);
         const auto pulses = [&] (size_t c)
         {
             const float one = sum[(size_t) j][c][out];
@@ -365,6 +371,7 @@ Pulses::Taken Pulses::process (float l, float r, float need, float target) noexc
         taken.right = signal[1][out] * slow + pulses (1);
         taken.level = slow;
         taken.peak = std::max (0.0f, 1.0f - (1.0f - wanted[out]) / (1.0f - slow));
+        taken.clipped = std::clamp (1.0f - (1.0f - slowAt (unclipped.from + (unclipped.to - unclipped.from) * along)) / (1.0f - slow), 0.0f, taken.peak);
     }
 
     ++hopPos;

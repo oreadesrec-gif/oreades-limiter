@@ -90,6 +90,8 @@ void LimiterProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     meter.prepare (sampleRate);
     for (auto& t : meterTail) t.assign ((size_t) (size + limiter::TruePeak::kTaps), 0.0f);
     lastMeterBlock = 0;
+    heights.assign ((size_t) size, 0.0f);
+    trace.prepare (sampleRate);
     work.setSize (2, size);
     raw.setSize (2, size);
     for (auto& r : rawDelay) r.prepare (engine.latency() + 8);
@@ -190,10 +192,23 @@ void LimiterProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
             const float* src = off ? result.original[c] : work.getReadPointer (c);
             std::copy (src, src + n, t + tail);
             float peak = 0.0f;
-            for (int i = 0; i < n; ++i) peak = juce::jmax (peak, meter.between (t + i));
+            for (int i = 0; i < n; ++i)
+            {
+                const float height = meter.between (t + i);
+                heights[(size_t) i] = c == 0 ? height : juce::jmax (heights[(size_t) i], height);
+                peak = juce::jmax (peak, height);
+            }
             if (peak > outputPeak[c].load()) outputPeak[c] = peak;
         }
         lastMeterBlock = n;
+        {
+            const float raised = ridden && ! off ? rider.gain() : 0.0f;
+            for (int i = 0; i < n; ++i)
+            {
+                const float whole = off ? 1.0f : 1.0f - result.whole[i];
+                trace.add (whole, off ? 1.0f : whole * (1.0f - result.part[i]), off ? 1.0f : 1.0f - result.clipped[i], heights[(size_t) i], raised);
+            }
+        }
 
         {
             const auto w = scopeFifo.write (n);
@@ -239,6 +254,8 @@ void LimiterProcessor::getStateInformation (juce::MemoryBlock& block)
     {
         xml->setAttribute ("slot", slot);
         xml->setAttribute ("advanced", advanced);
+        xml->setAttribute ("seconds", seconds);
+        if (! windowSize.isOrigin()) { xml->setAttribute ("width", windowSize.x); xml->setAttribute ("height", windowSize.y); }
         if (other.isValid())
             if (auto second = other.createXml())
             {
@@ -255,6 +272,8 @@ void LimiterProcessor::setStateInformation (const void* data, int size)
     if (xml == nullptr || ! xml->hasTagName (state.state.getType())) return;
     slot = juce::jlimit (0, 1, xml->getIntAttribute ("slot", 0));
     advanced = xml->getBoolAttribute ("advanced", false);
+    seconds = juce::jlimit (1, 60, xml->getIntAttribute ("seconds", 10));
+    windowSize = { xml->getIntAttribute ("width"), xml->getIntAttribute ("height") };
     other = {};
     if (auto* second = xml->getChildByName ("OtherSlot"))
     {

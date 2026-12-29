@@ -12,8 +12,8 @@
 class Relief
 {
 public:
-    static constexpr int kPoints = 150, kRidges = 30;
-    static constexpr float kLow = 38.0f, kHigh = 16500.0f;   // Hz, across the whole width of a crest
+    static constexpr int kPoints = 220, kRidges = 30;
+    static constexpr float kLow = 16.4f, kHigh = 31500.0f;   // Hz, across the whole width: 20 Hz and 20 kHz are inside, clear of the edge and of the meter
 
     struct Light   // the colours of an hour of the day
     {
@@ -38,8 +38,9 @@ public:
         `horizonY` and `groundY`: where the furthest and the nearest crest stand, in pixels. */
     void draw (juce::Image&, const Light&, float step, float horizonY, float groundY, float scale);
 
-    /** Where a frequency is on the nearest crest, 0..1 across the image (may fall outside). */
+    /** Where a frequency is, 0..1 across the image, on every crest: a note that is held is a straight ridge. */
     static float place (float hz) noexcept;
+    static float frequencyAt (float place) noexcept;
 
 private:
     struct Ridge { Line height {}, taken {}; };

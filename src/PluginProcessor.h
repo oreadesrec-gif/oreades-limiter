@@ -3,6 +3,7 @@
 #include "Engine.h"
 #include "Loudness.h"
 #include "Rider.h"
+#include "Trace.h"
 
 class LimiterProcessor : public juce::AudioProcessor, private juce::AudioProcessorValueTreeState::Listener, private juce::AsyncUpdater
 {
@@ -41,6 +42,7 @@ public:
     limiter::Engine engine;
     limiter::Rider rider;           // raises the quiet passages, ahead of the limiter
     limiter::Loudness loudness;
+    limiter::Trace trace;           // what the limiter and the clip took, moment by moment
     limiter::LoudnessMatch match;   // the master next to what enters the limiter
 
     // Listening choices. Not parameters and not saved: a session never reopens,
@@ -54,6 +56,8 @@ public:
     void copyToOtherSlot() { other = state.copyState(); }
     int slot = 0;                    // 0: A, 1: B
     bool advanced = false;           // whether the window shows the advanced settings
+    juce::Point<int> windowSize;     // as it was left, without the advanced settings; 0: never opened
+    int seconds = 10;                // shown by the graph of the reductions
 
     /** The character of the limiter: everything but what depends on the piece
         (gain, ceiling, where it is quiet) and the bypass. */
@@ -80,7 +84,7 @@ private:
     juce::AudioBuffer<float> raw;
     float masterTrim = 1.0f, originalTrim = 1.0f;
     limiter::TruePeak meter;
-    std::vector<float> meterTail[2];
+    std::vector<float> meterTail[2], heights;
     int lastMeterBlock = 0;
     std::atomic<float> outputPeak[2] {};
     juce::AudioBuffer<float> work;

@@ -1,6 +1,6 @@
 # Oreades Limiter
 
-Limiteur de mastering VST3 qui rabote chaque crête sous ce que la musique cache, sans toucher au niveau. Version 0.18. Le plugin et l'outil de rendu sont en anglais ; les réglages ci-dessous portent leurs noms à l'écran.
+Limiteur de mastering VST3 qui rabote chaque crête sous ce que la musique cache, sans toucher au niveau. Version 0.19. Le plugin et l'outil de rendu sont en anglais ; les réglages ci-dessous portent leurs noms à l'écran.
 
 ## Installer
 
@@ -24,9 +24,15 @@ Les compilations intermédiaires restent dans l'onglet **Actions** (il faut êtr
 
 ## Réglages
 
-La fenêtre est un paysage : la musique y forme une chaîne de montagnes, les graves à gauche, les aigus à droite, l'instant présent devant et les secondes passées au loin. En orange, ce que le limiteur retire de chaque crête ; cette hauteur est agrandie pour rester lisible, l'étiquette donne la valeur exacte et la fréquence.
+La fenêtre est un paysage : la musique y forme une chaîne de montagnes, de 20 Hz à gauche à 20 kHz à droite, l'instant présent devant et les secondes passées au loin. Une fréquence est toujours au même endroit, sur toutes les crêtes. En orange, ce que le limiteur retire de chaque crête ; cette hauteur est agrandie pour rester lisible, l'étiquette donne la valeur exacte et la fréquence. En survolant le paysage, on lit la fréquence et son niveau.
 
-La bande sous le paysage garde la dernière minute. Du haut : ce qui a été pris (en violet sur les crêtes, en jaune sur tout le signal, en orange par les bandes). Du bas : les crêtes de sortie. La ligne verte est la remontée des passages faibles. En survolant la bande, on lit les valeurs de cet instant.
+Sous le paysage, **Reduction** montre ce qui a été pris, instant par instant, sur les 10, 30 ou 60 dernières secondes :
+
+- **Limiter**, en orange, descend depuis 0 dB. La teinte pleine est ce que perd tout le signal ; la teinte plus sombre, ce que perdent en plus les seules crêtes (style Transparent) ou la bande la plus réduite (style Selective). Derrière, en gris, les crêtes de sortie.
+- **Clipper**, en violet, a sa propre bande, à la même échelle. En Transparent, c'est la part de chaque crête que le clip fait raboter au lieu de laisser baisser le niveau ; en Selective, ce que le clipper enlève avant le limiteur.
+- **Raised**, en vert, apparaît quand la remontée des passages faibles est active.
+
+À droite : la valeur du moment, le maximum depuis la dernière remise à zéro (un clic sur le graphique) et l'échelle, qui s'agrandit toute seule de 3 à 24 dB. En survolant le graphique, on lit les valeurs de cet instant. La taille de la fenêtre est gardée avec la session.
 
 Trois réglages sont au sol : **Gain**, **Raise quiet passages** et celui du style choisi, **Smoothness** ou **Selectivity**. Le plafond, **Ceiling**, se tire à la souris sur les crêtes de sortie, à droite ; un double-clic permet de le taper. Le reste est dans **Advanced**, en trois groupes dans l'ordre du signal : la remontée, l'écrêtage, le limiteur.
 
@@ -74,7 +80,7 @@ Avec 3 secondes d'avance, le gain descend en 2 secondes environ, et remonte de 1
 
 La réduction lente est la même pour les deux canaux. Les impulsions sont propres à chacun, et durent trop peu pour déplacer l'image.
 
-Dans la fenêtre, **Peaks** est ce que les crêtes perdent, **Level** ce que perd tout le signal.
+Dans l'application, **Peaks** est ce que les crêtes perdent, clip compris, **Level** ce que perd tout le signal. Dans le plugin, le clip a sa propre bande.
 
 ### Style Selective
 
