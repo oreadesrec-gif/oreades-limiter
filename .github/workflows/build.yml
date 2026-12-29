@@ -19,6 +19,17 @@ jobs:
         run: cmake --build build --config Release --parallel
       - name: Test
         run: ctest --test-dir build -C Release --output-on-failure --parallel 4
+      - name: Package
+        shell: powershell
+        run: .\tools\package.ps1 -Plugin 'build\OreadesLimiter_artefacts\Release\VST3\Oreades Limiter.vst3' -Program 'build\OreadesFileLimiter_artefacts\Release\Oreades File Limiter.exe' -To published
+      - name: Install and update
+        shell: powershell
+        run: .\tests\install_test.ps1 -Published published
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Oreades-Published
+          path: published/
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: Oreades-Limiter-VST3-Windows
@@ -34,3 +45,66 @@ jobs:
           name: Oreades-File-Limiter-Windows
           path: build/OreadesFileLimiter_artefacts/Release/Oreades File Limiter.exe
           if-no-files-found: error
+
+  # A version is published once, when its number in CMakeLists.txt is new.
+  publish:
+    needs: windows
+    if: github.ref_name == 'claude/friendly-knuth-uwfhrt' || github.ref_name == 'main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Oreades-Published
+          path: published
+      - id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NOTES: |
+            Mastering limiter: a VST3 plugin, and an application that limits whole WAV files. For 64-bit Windows 10 and 11.
+
+            1. Download `Oreades-Limiter-Windows.zip`, right-click it and choose **Extract All**.
+            2. Close your audio software.
+            3. Double-click `Install Oreades.bat`.
+
+            Later, `Update Oreades.bat` alone downloads and installs the newest version.
+
+            The files are not signed, so Windows may ask you to confirm: **More info**, then **Run anyway**.
+
+            Built with JUCE 8 and the Steinberg VST3 SDK. The source code of this version is attached below.
+        run: |
+          version=$(tr -d '\r\n' < published/version.txt)
+          if gh release view "v$version" > /dev/null 2>&1; then echo "Version $version is already published."; exit 0; fi
+          gh release create "v$version" published/* --target "$GITHUB_SHA" --title "Oreades Limiter $version" --latest --notes "$NOTES"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  # What was published, taken by the real .bat from the real page.
+  published:
+    needs: publish
+    if: needs.publish.outputs.version != ''
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - shell: powershell
+        env:
+          VERSION: ${{ needs.publish.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $app = "$env:LOCALAPPDATA\Programs\Oreades"
+          $vst3 = "$env:CommonProgramFiles\VST3\Oreades Limiter.vst3"
+          function Check ($what) {
+            if ((Get-Content "$app\version.txt") -ne $env:VERSION -or -not (Test-Path "$app\Oreades File Limiter.exe") -or -not (Test-Path "$vst3\Contents\x86_64-win\Oreades Limiter.vst3")) { throw "FAIL  $what" }
+            "ok    $what"
+          }
+          $env:Path = "$env:SystemRoot\System32;$env:SystemRoot"
+          Copy-Item 'tools\Update Oreades.bat' "$([Environment]::GetFolderPath('Desktop'))"
+          Start-Process -Wait -FilePath "$([Environment]::GetFolderPath('Desktop'))\Update Oreades.bat" -RedirectStandardInput "$env:SystemRoot\win.ini" -RedirectStandardOutput "$env:RUNNER_TEMP\said.txt"
+          Get-Content "$env:RUNNER_TEMP\said.txt"
+          Check 'Update Oreades.bat installs the published version'
+          Remove-Item $app, $vst3 -Recurse -Force
+          irm https://raw.githubusercontent.com/oreadesrec-gif/oreades-limiter/${{ github.ref_name }}/tools/update.ps1 | iex
+          Check 'and so does the one line'

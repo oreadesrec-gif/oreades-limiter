@@ -4,22 +4,23 @@ Limiteur de mastering VST3 qui rabote chaque crête sous ce que la musique cache
 
 ## Installer
 
-1. Onglet **Actions**, dernière compilation réussie, télécharger `Oreades-Limiter-VST3-Windows` (il faut être connecté à GitHub).
-2. Décompresser et copier `Oreades Limiter.vst3` dans `C:\Program Files\Common Files\VST3`, Pyramix fermé.
+1. Sur la [page de la dernière version](https://github.com/oreadesrec-gif/oreades-limiter/releases/latest), télécharger `Oreades-Limiter-Windows.zip`. Aucun compte n'est nécessaire.
+2. Clic droit sur le `.zip`, **Extraire tout**.
+3. Pyramix fermé, double-cliquer sur `Install Oreades.bat`.
 
-Au même endroit, `Oreades-File-Limiter-Windows` contient `Oreades File Limiter.exe`, l'application sur fichier (voir plus bas), et `Oreades-Render-Windows` contient `oreades-render.exe`, qui applique le limiteur à un fichier WAV sans passer par Pyramix (voir plus bas).
+Le plugin va dans `C:\Program Files\Common Files\VST3`, l'application `Oreades File Limiter` (voir plus bas) dans `%LOCALAPPDATA%\Programs\Oreades`, avec un raccourci sur le Bureau. Si le plugin est en cours d'utilisation, l'ancienne version reste en place.
 
-### Mettre à jour en une ligne
+### Mettre à jour
 
-Pyramix fermé, dans PowerShell :
+Pyramix fermé, double-cliquer sur `Update Oreades.bat`, livré dans le même `.zip` : il télécharge et installe la dernière version publiée. Il peut rester sur le Bureau. La même chose en une ligne, dans PowerShell :
 
     irm https://raw.githubusercontent.com/oreadesrec-gif/oreades-limiter/claude/friendly-knuth-uwfhrt/tools/update.ps1 | iex
 
-Ou double-cliquer sur `tools/Update Oreades.bat`, qui fait la même chose et peut rester sur le Bureau.
+### Publier une version
 
-Sans GitHub ni compte : `tools/Install Oreades.bat` et `tools/update.ps1`, posés à côté du plugin et de l'application, les installent d'un double-clic.
+Changer le numéro dans la ligne `project` de `CMakeLists.txt` et pousser : si tous les tests passent, installation comprise, la version est publiée. Un numéro déjà publié n'est jamais remplacé.
 
-La commande installe ou remplace le plugin et l'application par la dernière compilation dont les tests sont passés. La première fois, elle propose d'installer l'outil de GitHub (`gh`) et demande de s'y connecter. L'application va dans `%LOCALAPPDATA%\Programs\Oreades`, avec un raccourci sur le Bureau. Si le plugin est en cours d'utilisation, l'ancienne version reste en place.
+Les compilations intermédiaires restent dans l'onglet **Actions** (il faut être connecté à GitHub), avec `oreades-render.exe`, qui applique le limiteur à un fichier WAV sans passer par Pyramix (voir plus bas).
 
 ## Réglages
 
