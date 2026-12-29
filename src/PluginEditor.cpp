@@ -645,7 +645,7 @@ LimiterEditor::LimiterEditor (LimiterProcessor& p)
       listen ({ "Master", "Original", "Delta" }, { "The final result", "The input signal, without the gain or the limiter", "Only what the limiter removes" }, true),
       slots ({ "A", "B" }, { "The first set of settings", "The second set of settings, to compare. It starts as a copy of the first." }, true),
       style ({ "Transparent", "Selective" },
-             { "Takes each peak down with a short pulse shaped to hide under the music, and leaves the level alone. Where the music hides too little, a slow gain takes a part of the work.",
+             { "Takes each peak down with a short pulse shaped to hide under the music, and moves the level as little as it can. Where the music hides too little, a smooth gain takes a part of the work: Attack and Release are its times.",
                "Only the bands that make a peak are lowered. The rest keeps its level, and the balance between the frequencies moves with the peaks." }),
       styleLink (*p.state.getParameter ("style"), [this] (float v) { showStyle (juce::roundToInt (v)); }),
       release ({ "Steady", "Short", "Fitted" },
@@ -688,7 +688,7 @@ LimiterEditor::LimiterEditor (LimiterProcessor& p)
     selectivity.showFigure (0);
     gain.slider.setTooltip ("Gain applied before the limiter.");
     raise.slider.setTooltip ("A slow gain ahead of the limiter that raises the quiet passages, by this much at most, and leaves the loud ones untouched. Which passages are quiet is set in Advanced.");
-    smoothness.slider.setTooltip ("How far what the limiter adds stays under what the ear can hear behind the music. 0%: just under it, the level moves the least. 100%: far under it, and the slow gain does more of the work.");
+    smoothness.slider.setTooltip ("How far what the limiter adds stays under what the ear can hear behind the music. 0%: just under it, the level moves the least. 100%: far under it, and the level moves more.");
     selectivity.slider.setTooltip ("0%: a wideband limiter. 100%: the bands that make a peak take all the reduction they can, 6 dB at most each.");
     for (auto* f : { &gain, &raise, &smoothness, &selectivity }) addAndMakeVisible (f);
     style.onChange = [this] { styleLink.setValueAsCompleteGesture ((float) style.index()); };
@@ -724,6 +724,8 @@ LimiterEditor::LimiterEditor (LimiterProcessor& p)
     for (auto& l : lift) l.slider.getProperties().set ("leaf", true);
     fine (clip, "clip", "depth", " dB", 1, 100, "Transparent: up to this much of each peak is shaved rather than turned down, as long as the music hides it. The level moves less. Selective: clips the highest short peaks before the limiter, by this depth at most and never below the ceiling. At 0 dB nothing more is clipped.");
     fine (softness, "clipsoft", "softness", "%", 0, 100, "Selective style only. 0%: hard clip. Higher, the corner becomes a curve that starts under the clip level, with fewer high harmonics. The peak ends at the same height.");
+    fine (attack, "attack", "attack", " ms", 0, 104, "Over how long the level comes down before a peak, in the part of the work the pulses leave to it. Short: the level moves less. Long: it moves more smoothly.");
+    fine (letGo, "release", "release", " ms", 0, 104, "How fast the level comes back after a peak. Short: the level stays up, and moves more often. Long: it moves less often, and stays down longer.");
     fine (spared, "msbias", "", "", -1, 80, "In Mid/Side, protects the mid or the side: at 100% the bands leave it alone and the other part takes the reduction. Double-click: neutral.");
 
     midSide.setButtonText ("Mid/Side");
@@ -774,7 +776,8 @@ void LimiterEditor::showAdvanced (bool on)
     const int extra = on ? kAdvanced : 0;
     advancedButton.setButtonText (on ? "Close" : "Advanced");
     for (auto* c : std::initializer_list<juce::Component*> { &lift[0].slider, &lift[1].slider, &lift[2].slider, &lift[3].slider, &clip.slider, &softness.slider,
-                                                             &spared.slider, &midSide, &releaseName, &release }) c->setVisible (on);
+                                                             &spared.slider, &attack.slider, &letGo.slider, &midSide, &releaseName, &release }) c->setVisible (on);
+    showStyle (style.index());
     const int height = getHeight() + (change ? (on ? kAdvanced : -kAdvanced) : 0);
     setResizeLimits (980, kLeast + extra, 2000, 1300 + extra);
     setSize (getWidth(), height);
@@ -844,16 +847,15 @@ void LimiterEditor::refresh()
     spared.slider.setEnabled (value ("midside") > 0.5f && value ("style") > 0.5f);
 }
 
-/** Each style has its own setting in the first row, and the release and the mid/side only act in the second. */
+/** Each style has its own settings, in the first row and in the panel. */
 void LimiterEditor::showStyle (int index)
 {
     style.setIndex (index);
     const bool bands = index == 1;
     smoothness.setVisible (! bands);
     selectivity.setVisible (bands);
-    for (auto* c : std::initializer_list<juce::Component*> { &releaseName, &release, &midSide }) c->setEnabled (bands);
-    releaseName.setAlpha (bands ? 1.0f : 0.45f);
-    release.repaint();
+    for (auto* c : std::initializer_list<juce::Component*> { &releaseName, &release, &midSide, &spared.slider }) c->setVisible (bands && processor.advanced);
+    for (auto* c : { &attack.slider, &letGo.slider }) c->setVisible (! bands && processor.advanced);
     repaint();
 }
 
@@ -863,7 +865,7 @@ void LimiterEditor::paint (juce::Graphics& g)
     if (! processor.advanced) return;
     drawCard (g, cards[0], "1", "Raise quiet passages");
     drawCard (g, cards[1], "2", "Clip short peaks");
-    drawCard (g, cards[2], "3", style.index() == 1 ? "Limiter" : "Limiter, Selective style only");
+    drawCard (g, cards[2], "3", "Limiter");
 }
 
 void LimiterEditor::paintOverChildren (juce::Graphics& g)
@@ -908,6 +910,11 @@ void LimiterEditor::resized()
         clip.slider.setBounds (row (b));
         softness.slider.setBounds (row (b));
         auto c = inside (cards[2]);
+        {
+            auto d = c;
+            attack.slider.setBounds (row (d));
+            letGo.slider.setBounds (row (d));
+        }
         auto t = row (c);
         releaseName.setBounds (t.removeFromLeft (62).withTrimmedLeft (2));
         release.setBounds (t);

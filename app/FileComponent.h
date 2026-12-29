@@ -309,6 +309,7 @@ private:
     // clipping, the limiter. The levels themselves are moved on the picture.
     std::array<juce::Rectangle<int>, 3> cards;
     Fader gainKnob { "Gain", "dB", 34.0f };
+    juce::Slider attack, letGo;
     juce::Slider clip, ceiling, smoothness, selectivity;      // the ceiling, lift[1] and lift[3] are never seen: they hold the levels of the picture
     Fader target { "Loudness wanted", "LUFS", 34.0f };                                  // the loudness wanted, in the place of the gain
     Choices gainBy { { "By gain", "By loudness" },
@@ -318,7 +319,7 @@ private:
     juce::Slider softness, spared, range;
     juce::Label releaseName, selectivityName, smoothnessName;
     Choices style { { "Transparent", "Selective" },
-                    { "Takes each peak down with a short pulse shaped to hide under the music, and leaves the level alone. Where the music hides too little, a slow gain takes a part of the work.",
+                    { "Takes each peak down with a short pulse shaped to hide under the music, and moves the level as little as it can. Where the music hides too little, a smooth gain takes a part of the work: Attack and Release are its times.",
                       "Only the bands that make a peak are lowered. The rest keeps its level, and the balance between the frequencies moves with the peaks." } };
     juce::ToggleButton midSide, rangeOn, liftOn;
     std::array<juce::Slider, 5> lift;             // most, under, strength, room, time

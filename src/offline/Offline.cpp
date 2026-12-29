@@ -229,6 +229,7 @@ std::string render (const fs::path& input, const fs::path& masterPath, const fs:
     engine.setCeiling ((float) fromDb (set.ceiling));
     engine.setStyle (set.style);
     engine.setSmoothness ((float) (set.smoothness * 0.01));
+    engine.setTimes ((float) (set.attack * 0.001), (float) (set.release * 0.001));
     engine.setSelectivity ((float) (set.selectivity * 0.01));
     engine.setClip ((float) fromDb (-set.clip));
     engine.setClipSoftness ((float) (set.softness * 0.01));
@@ -822,6 +823,7 @@ std::string describe (const std::string& fileName, const std::string& masterName
     add ("  settings   : gain %s dB, ceiling %s dBTP, %s %s%%, clip %s dB", signedNum (set.gain).c_str(), num (set.ceiling).c_str(),
          set.style == Engine::selective ? "selective style, selectivity" : "transparent style, smoothness", num (set.style == Engine::selective ? set.selectivity : set.smoothness, 0).c_str(), num (set.clip).c_str());
     if (set.clip > 0.0 && set.style == Engine::selective) add (" (softness %s%%)", num (set.softness, 0).c_str());
+    if (set.style != Engine::selective) add (", attack %s ms, release %s ms", num (set.attack, 0).c_str(), num (set.release, 0).c_str());
     if (set.style == Engine::selective) add (", release %s", set.returnStyle == ReleaseState::steady ? "steady" : set.returnStyle == ReleaseState::fitted ? "fitted" : "short");
     if (set.style == Engine::selective && set.midSide)
     {

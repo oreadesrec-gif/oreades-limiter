@@ -135,9 +135,9 @@ static double toneLevel (const std::vector<float>& x, double hz, double sr, int 
 }
 
 /** What is heard of the limiter behind the music, worst of all instants, in dB over the masking threshold. */
-static double heard (const Stereo& driven, const Stereo& out, double sr)
+static double heard (const Stereo& driven, const Stereo& out, double sr, int size = 2048)
 {
-    const int size = 2048, hop = 512, n = (int) out[0].size();
+    const int hop = size / 4, n = (int) out[0].size();
     Masking m; m.prepare (sr, size, hop);
     Masking::Frame f; m.prepare (f);
     std::vector<float> l ((size_t) size), r = l;
@@ -179,7 +179,13 @@ static void transparentStyle (float ceiling)
             const double tp = std::max (truePeak (q.out[0]), truePeak (q.out[1]));
             std::printf ("      %.0f Hz, +%.0f dB: true peak %.3f dBTP, the level %.2f dB at most, cpu %.1f%%\n", sr, over, dB (tp), dB (1 - q.wide), 100 * cpu);
             check (dB (tp) <= -1.0 + 0.02, "true peak under the ceiling");
-            if (over < 4) check (dB (1 - q.wide) > -1.0, "peaks 3 dB over are taken down with the level almost still");
+            if (over > 4) continue;
+            const double lost = loudnessOf (q.driven, sr) - loudnessOf (q.out, sr);
+            e.reset(); e.setSmoothness (0.0f);
+            const auto still = run (e, loud);
+            e.setSmoothness (0.5f);
+            std::printf ("      %.2f LU lost; at 0%% smoothness the level is %.2f dB down at most\n", lost, dB (1 - still.wide));
+            check (lost < 0.35 && dB (1 - still.wide) > -1.0, "peaks 3 dB over hardly cost any loudness, and at 0% smoothness the level almost stays still");
         }
     }
 
@@ -202,12 +208,20 @@ static void transparentStyle (float ceiling)
         const int at = (int) sr * 2, len = 480;
         for (int i = 0; i < len; ++i)
             for (auto& ch : music) ch[(size_t) (at + i)] += (float) (1.3 * std::exp (-i / 60.0) * std::sin (2 * kPi * 900 * i / sr));
-        Engine e; make (e, sr);
-        const auto r = run (e, music);
-        int first = 1 << 30, last = 0;
-        for (int i = 0; i < (int) r.out[0].size(); ++i) if (std::abs (r.out[0][(size_t) i] - r.driven[0][(size_t) i]) > 1.0e-7f) { first = std::min (first, i); last = i; }
-        std::printf ("      a lone attack: the signal changes for %.1f ms\n", 1000.0 * (last - first) / sr);
-        check (last > first && last - first < (int) (0.012 * sr), "a lone attack is brought down in less than 12 ms, and nothing else is touched");
+        // From when to when, around the attack, is the level more than 0.05 dB down?
+        const auto around = [&] (float attack, float release)
+        {
+            Engine e; make (e, sr); e.setSmoothness (1.0f); e.setTimes (attack, release); e.reset();
+            const auto r = run (e, music);
+            int first = -1, last = 0;
+            for (int i = 0; i < (int) r.whole.size(); ++i) if (dB (1 - r.whole[(size_t) i]) < -0.05) { if (first < 0) first = i; last = i; }
+            const int there = at + e.latency();
+            std::printf ("      a lone attack, attack %.0f ms, release %.0f ms: the level is down from %.1f ms before it to %.1f ms after\n", 1000 * attack, 1000 * release, 1000.0 * (there - first) / sr, 1000.0 * (last - there) / sr);
+            return std::array<double, 2> { 1000.0 * (there - first) / sr, 1000.0 * (last - there) / sr };
+        };
+        const auto quick = around (0.003f, 0.02f), usual = around (0.012f, 0.05f), slow = around (0.02f, 0.4f);
+        check (quick[0] < 4 && usual[0] > quick[0] + 3 && usual[0] < 13 && slow[0] > usual[0] + 3 && slow[0] < 21, "the attack is how long before the peak the level comes down");
+        check (quick[1] < 0.75 * usual[1] && usual[1] < 250 && slow[1] > 2.5 * usual[1], "the release is how fast it comes back");
     }
     {
         const auto loud = ensemble (sr, 8, ceiling * std::pow (10.0f, 5.0f / 20.0f));
@@ -235,8 +249,9 @@ static void transparentStyle (float ceiling)
         {
             Engine e; make (e, sr); e.setSmoothness (sets[k].smoothness); e.setClip (sets[k].clip);
             const auto q = run (e, loud);
+            const double briefly = heard (q.driven, q.out, sr, 256);
             under[k] = heard (q.driven, q.out, sr); level[k] = -dB (1 - q.wide); loud_[k] = loudnessOf (q.driven, sr) - loudnessOf (q.out, sr);
-            std::printf ("      smoothness %.0f%%, clip %.0f dB: at worst %.1f dB over the masking threshold, the level %.2f dB down at most, %.2f LU lost\n", 100 * sets[k].smoothness, -dB (sets[k].clip), under[k], level[k], loud_[k]);
+            std::printf ("      smoothness %.0f%%, clip %.0f dB: at worst %.1f dB over the masking threshold, %.1f dB over 5 ms, the level %.2f dB down at most, %.2f LU lost\n", 100 * sets[k].smoothness, -dB (sets[k].clip), under[k], briefly, level[k], loud_[k]);
             check (std::max (truePeak (q.out[0]), truePeak (q.out[1])) <= ceiling * 1.0024, "true peak under the ceiling");
             readings (q, ceiling, -dB (sets[k].clip), false);
         }
@@ -261,6 +276,18 @@ static void transparentStyle (float ceiling)
         std::printf ("      largest step of what is removed: %.3f, against %.3f and %.3f in one style\n", jump, step[0], step[1]);
         check (dB (tp) <= -1.0 + 0.02, "and the ceiling still holds");
         check (jump < 1.2 * std::max (step[0], step[1]), "without a jump");
+
+        // The attack and the release turned while it plays
+        Engine t; make (t, sr);
+        moved = loud;
+        for (int i = 0, turn = 0; i < (int) moved[0].size(); i += 700, ++turn)
+        {
+            t.setTimes (0.002f + 0.018f * (float) (turn * 37 % 100) / 100.0f, 0.01f + 0.5f * (float) (turn * 53 % 100) / 100.0f);
+            t.process (moved[0].data() + i, moved[1].data() + i, std::min (700, (int) moved[0].size() - i));
+        }
+        const double top = dB (std::max (truePeak (moved[0]), truePeak (moved[1]))), rough = roughest (moved, t.latency());
+        std::printf ("      attack and release changed every 15 ms: true peak %.3f dBTP, largest step %.3f\n", top, rough);
+        check (top <= -1.0 + 0.02 && rough < 1.2 * std::max (step[0], step[1]), "the attack and the release can be turned while it plays: no overshoot, no jump");
     }
 }
 

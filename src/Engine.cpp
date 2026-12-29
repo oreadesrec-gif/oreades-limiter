@@ -73,6 +73,7 @@ void Engine::prepare (double sampleRate, int maxBlock)
     sharedTrail = levelTrail = bandTrail = peakTrail;
     clips.prepare (ringSize);
     outWhole = outPart = outClipped = outOriginal[0];
+    pulses.setTimes (attack, release_);
     pulses.prepare (sampleRate, bankDelay + look - TruePeak::kHalf);
     bandBlock.assign ((size_t) (block * 2 * kBands), 0.0f);
     nextBlock = bandBlock;
@@ -292,6 +293,7 @@ Engine::Output Engine::process (float* left, float* right, int numSamples) noexc
     const bool banded = style.load (std::memory_order_relaxed) == selective;
     pulses.setClip (clipGoal);
     pulses.setMargin (-3.0f - 12.0f * std::clamp (smoothness.load (std::memory_order_relaxed), 0.0f, 1.0f));
+    pulses.setTimes (attack.load (std::memory_order_relaxed), release_.load (std::memory_order_relaxed));
 
     for (int i = 0; i < numSamples; ++i)
     {

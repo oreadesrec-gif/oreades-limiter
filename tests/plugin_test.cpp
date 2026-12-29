@@ -288,20 +288,22 @@ int main (int argc, char** argv)
         const auto value = [] (LimiterProcessor& x, const char* id) { return x.state.getRawParameterValue (id)->load(); };
         const auto put = [] (LimiterProcessor& x, const char* id, float v) { auto* y = x.state.getParameter (id); y->setValueNotifyingHost (y->convertTo0to1 (v)); };
         LimiterProcessor now, old;
-        put (now, "style", 1.0f); put (now, "smooth", 30.0f); put (now, "gain", 7.0f);
+        put (now, "style", 1.0f); put (now, "smooth", 30.0f); put (now, "attack", 5.0f); put (now, "release", 250.0f); put (now, "gain", 7.0f);
         juce::MemoryBlock kept;
         now.getStateInformation (kept);
         LimiterProcessor back;
         back.setStateInformation (kept.getData(), (int) kept.getSize());
-        const bool same = value (back, "style") > 0.5f && std::abs (value (back, "smooth") - 30.0f) < 0.01f;
+        const bool same = value (back, "style") > 0.5f && std::abs (value (back, "smooth") - 30.0f) < 0.01f
+                          && std::abs (value (back, "attack") - 5.0f) < 0.01f && std::abs (value (back, "release") - 250.0f) < 0.5f;
         auto xml = juce::AudioProcessor::getXmlFromBinary (kept.getData(), (int) kept.getSize());
-        for (const char* id : { "style", "smooth" }) if (auto* e = xml->getChildByAttribute ("id", id)) xml->removeChildElement (e, true);
+        for (const char* id : { "style", "smooth", "attack", "release" }) if (auto* e = xml->getChildByAttribute ("id", id)) xml->removeChildElement (e, true);
         juce::MemoryBlock before;
         juce::AudioProcessor::copyXmlToBinary (*xml, before);
         put (old, "style", 1.0f);
         old.setStateInformation (before.getData(), (int) before.getSize());
         std::printf ("      from before: style %.0f, smoothness %.0f, gain %.1f\n", value (old, "style"), value (old, "smooth"), value (old, "gain"));
-        check (same, "the style is saved with the session");
+        check (same, "the style, the attack and the release are saved with the session");
+        check (std::abs (value (old, "attack") - 12.0f) < 0.01f && std::abs (value (old, "release") - 50.0f) < 0.5f, "a session from before them takes the usual attack and release");
         check (value (old, "style") < 0.5f && std::abs (value (old, "smooth") - 50.0f) < 0.01f && std::abs (value (old, "gain") - 7.0f) < 0.01f, "a session from before the styles opens in the transparent one, with its gain");
     }
     {

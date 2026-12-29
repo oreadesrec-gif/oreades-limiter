@@ -28,17 +28,25 @@ juce::AudioProcessorValueTreeState::ParameterLayout makeParameters()
         })
         .withValueFromStringFunction ([] (const juce::String& s) { return s.containsIgnoreCase ("mid") ? -std::abs (parse (s)) : parse (s); });
 
+    const auto milliseconds = juce::AudioParameterFloatAttributes()
+        .withStringFromValueFunction ([] (float v, int) { return text (v, 0) + " ms"; })
+        .withValueFromStringFunction (parse);
+    juce::NormalisableRange<float> returning (10.0f, 1000.0f, 1.0f);
+    returning.setSkewForCentre (100.0f);
+
     juce::AudioProcessorValueTreeState::ParameterLayout layout;
     layout.add (std::make_unique<Float> (juce::ParameterID { "gain", 1 }, "Gain", juce::NormalisableRange<float> (0.0f, 18.0f, 0.1f), 0.0f, dB));
     layout.add (std::make_unique<Float> (juce::ParameterID { "ceiling", 1 }, "Ceiling", juce::NormalisableRange<float> (-6.0f, 0.0f, 0.1f), -1.0f, dB));
     layout.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { "style", 1 }, "Style", juce::StringArray { "Transparent", "Selective" }, 0));
     layout.add (std::make_unique<Float> (juce::ParameterID { "smooth", 1 }, "Smoothness", juce::NormalisableRange<float> (0.0f, 100.0f, 1.0f), 50.0f, percent));
+    layout.add (std::make_unique<Float> (juce::ParameterID { "attack", 1 }, "Attack", juce::NormalisableRange<float> (2.0f, 20.0f, 1.0f), 12.0f, milliseconds));
+    layout.add (std::make_unique<Float> (juce::ParameterID { "release", 1 }, "Release", returning, 50.0f, milliseconds));
     layout.add (std::make_unique<Float> (juce::ParameterID { "selectivity", 1 }, "Selectivity", juce::NormalisableRange<float> (0.0f, 100.0f, 1.0f), 60.0f, percent));
     layout.add (std::make_unique<Float> (juce::ParameterID { "clip", 1 }, "Clip", juce::NormalisableRange<float> (0.0f, 6.0f, 0.1f), 0.0f, dB));
     layout.add (std::make_unique<Float> (juce::ParameterID { "clipsoft", 1 }, "Clip Softness", juce::NormalisableRange<float> (0.0f, 100.0f, 1.0f), 0.0f, percent));
     layout.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { "midside", 1 }, "Mid/Side", false));
     layout.add (std::make_unique<Float> (juce::ParameterID { "msbias", 1 }, "Mid/Side Protect", juce::NormalisableRange<float> (-100.0f, 100.0f, 1.0f), 0.0f, spared));
-    layout.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { "return", 1 }, "Release",
+    layout.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { "return", 1 }, "Selective Release",
                                                               juce::StringArray { "Steady", "Short", "Fitted" }, 1));
     const auto lufs = juce::AudioParameterFloatAttributes()
         .withStringFromValueFunction ([] (float v, int) { return text (v, 0) + " LUFS"; })
@@ -62,7 +70,7 @@ LimiterProcessor::LimiterProcessor()
                                        .withOutput ("Output", juce::AudioChannelSet::stereo())),
       state (*this, nullptr, "OreadesLimiter", makeParameters()),
       gain (state.getRawParameterValue ("gain")), ceiling (state.getRawParameterValue ("ceiling")),
-      style (state.getRawParameterValue ("style")), smoothness (state.getRawParameterValue ("smooth")), selectivity (state.getRawParameterValue ("selectivity")), clip (state.getRawParameterValue ("clip")),
+      style (state.getRawParameterValue ("style")), smoothness (state.getRawParameterValue ("smooth")), attack (state.getRawParameterValue ("attack")), release (state.getRawParameterValue ("release")), selectivity (state.getRawParameterValue ("selectivity")), clip (state.getRawParameterValue ("clip")),
       clipSoftness (state.getRawParameterValue ("clipsoft")), midSide (state.getRawParameterValue ("midside")),
       midSideBias (state.getRawParameterValue ("msbias")), returnStyle (state.getRawParameterValue ("return")),
       liftOn (state.getRawParameterValue ("lift")), liftMost (state.getRawParameterValue ("liftmax")), liftBelow (state.getRawParameterValue ("liftbelow")),
@@ -136,6 +144,7 @@ void LimiterProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     engine.setCeiling (juce::Decibels::decibelsToGain (ceiling->load()));
     engine.setStyle (juce::roundToInt (style->load()));
     engine.setSmoothness (smoothness->load() * 0.01f);
+    engine.setTimes (attack->load() * 0.001f, release->load() * 0.001f);
     engine.setSelectivity (selectivity->load() * 0.01f);
     engine.setClip (juce::Decibels::decibelsToGain (-clip->load()));
     engine.setClipSoftness (clipSoftness->load() * 0.01f);
@@ -295,16 +304,16 @@ void LimiterProcessor::switchSlot()
 //==============================================================================
 namespace
 {
-const char* const kCharacter[] { "style", "smooth", "clip", "clipsoft", "selectivity", "midside", "msbias", "return", "lift", "liftmax", "liftstrength", "liftahead" };
-struct Factory { const char* name; float values[12]; };
+const char* const kCharacter[] { "style", "smooth", "attack", "release", "clip", "clipsoft", "selectivity", "midside", "msbias", "return", "lift", "liftmax", "liftstrength", "liftahead" };
+struct Factory { const char* name; float values[14]; };
 const Factory kFactory[] {
-    //                                         style  smooth  clip  soft   sel  m/s  bias  release  lift  up to  strength  ahead
-    { "Default",                                { 0, 50.0f, 0.0f,  0.0f, 60.0f, 0, 0.0f,    1, 0, 6.0f, 50.0f, 3.0f } },
-    { "Held sounds: organ, strings, choir",     { 0, 80.0f, 0.0f,  0.0f, 60.0f, 0, 0.0f,    0, 0, 6.0f, 50.0f, 3.0f } },
-    { "Lone peaks: piano, percussion",          { 0, 30.0f, 0.0f,  0.0f, 60.0f, 0, 0.0f,    2, 0, 6.0f, 50.0f, 3.0f } },
-    { "Raise quiet passages",                   { 0, 50.0f, 0.0f,  0.0f, 60.0f, 0, 0.0f,    1, 1, 6.0f, 50.0f, 3.0f } },
-    { "Voice in the centre kept",               { 1, 50.0f, 0.0f,  0.0f, 60.0f, 1, -60.0f,  1, 0, 6.0f, 50.0f, 3.0f } },
-    { "Dense and loud",                         { 0,  0.0f, 0.0f,  0.0f, 60.0f, 0, 0.0f,    1, 0, 6.0f, 50.0f, 3.0f } },
+    //                                         style  smooth  attack  release  clip  soft   sel  m/s  bias  return  lift  up to  strength  ahead
+    { "Default",                                { 0, 50.0f, 12.0f,  50.0f, 0.0f,  0.0f, 60.0f, 0, 0.0f,    1, 0, 6.0f, 50.0f, 3.0f } },
+    { "Held sounds: organ, strings, choir",     { 0, 80.0f, 20.0f, 300.0f, 0.0f,  0.0f, 60.0f, 0, 0.0f,    0, 0, 6.0f, 50.0f, 3.0f } },
+    { "Lone peaks: piano, percussion",          { 0, 50.0f,  8.0f,  30.0f, 0.0f,  0.0f, 60.0f, 0, 0.0f,    2, 0, 6.0f, 50.0f, 3.0f } },
+    { "Raise quiet passages",                   { 0, 50.0f, 12.0f,  50.0f, 0.0f,  0.0f, 60.0f, 0, 0.0f,    1, 1, 6.0f, 50.0f, 3.0f } },
+    { "Voice in the centre kept",               { 1, 50.0f, 12.0f,  50.0f, 0.0f,  0.0f, 60.0f, 1, -60.0f,  1, 0, 6.0f, 50.0f, 3.0f } },
+    { "Dense and loud",                         { 0,  0.0f,  8.0f,  30.0f, 0.0f,  0.0f, 60.0f, 0, 0.0f,    1, 0, 6.0f, 50.0f, 3.0f } },
 };
 }
 

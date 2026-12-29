@@ -1,6 +1,6 @@
 # Oreades Limiter
 
-Limiteur de mastering VST3 qui rabote chaque crête sous ce que la musique cache, sans toucher au niveau. Version 0.19. Le plugin et l'outil de rendu sont en anglais ; les réglages ci-dessous portent leurs noms à l'écran.
+Limiteur de mastering VST3 qui rabote chaque crête sous ce que la musique cache, en touchant le moins possible au niveau. Version 0.20. Le plugin et l'outil de rendu sont en anglais ; les réglages ci-dessous portent leurs noms à l'écran.
 
 ## Installer
 
@@ -46,9 +46,11 @@ Le soleil ou la lune, en haut à droite, passe de la lumière du matin à celle 
 | **Clip** | Écrêtage, de 0 à 6 dB. Dans le style Transparent : ce qui peut être raboté sur chaque crête au lieu d'être baissé, tant que la musique le masque ; le niveau bouge moins. Dans le style Selective : rabote les crêtes courtes les plus hautes avant le limiteur, de cette profondeur au plus et jamais sous le plafond |
 | **Softness** | Douceur de l'écrêtage, dans le style Selective. 0 % : écrêtage dur. Plus haut, l'angle devient une courbe qui commence sous le niveau d'écrêtage, d'autant plus bas que la crête dépasse. La crête finit à la même hauteur, avec moins d'harmoniques aiguës |
 | **Ceiling** | Plafond. Crête vraie maximale, de -6 à 0 dBTP |
-| **Release** | Retour du gain. **Short** (par défaut) : après une crête brève et isolée, le gain remonte en quelques millisecondes. **Fitted** : la réduction s'arrête avec la crête, le gain remonte comme il est descendu. **Steady** : le gain est tenu aussi longtemps que le son est tenu, pour ne pas respirer avec les battements d'un accord (orgue, cordes, chœur). C'est le plus stable et le moins fort |
-| **Transparent / Selective** | Le style. **Transparent** (par défaut) : chaque crête est rabotée par une impulsion courte, sculptée pour se cacher sous la musique, et le niveau ne bouge presque pas. Là où la musique cache trop peu, un gain lent prend une part du travail. **Selective** : seules les bandes qui font la crête baissent ; le reste garde son niveau, et l'équilibre entre les fréquences bouge avec les crêtes. **Selectivity**, **Release** et **Mid/Side** n'agissent que dans ce style |
-| **Smoothness** | Dans le style Transparent, distance entre ce que le limiteur ajoute et ce que l'oreille pourrait entendre derrière la musique. 0 % : 3 dB dessous, le niveau bouge le moins. 100 % : 15 dB dessous, et le gain lent fait une plus grande part du travail |
+| **Release** (Selective) | Retour du gain. **Short** (par défaut) : après une crête brève et isolée, le gain remonte en quelques millisecondes. **Fitted** : la réduction s'arrête avec la crête, le gain remonte comme il est descendu. **Steady** : le gain est tenu aussi longtemps que le son est tenu, pour ne pas respirer avec les battements d'un accord (orgue, cordes, chœur). C'est le plus stable et le moins fort |
+| **Transparent / Selective** | Le style. **Transparent** (par défaut) : chaque crête est rabotée par une impulsion courte, sculptée pour se cacher sous la musique, et le niveau bouge le moins possible. Là où la musique cache trop peu, un gain lisse prend une part du travail ; **Attack** et **Release** sont ses temps. **Selective** : seules les bandes qui font la crête baissent ; le reste garde son niveau, et l'équilibre entre les fréquences bouge avec les crêtes. **Selectivity** et **Mid/Side** n'agissent que dans ce style, qui a son propre **Release** |
+| **Smoothness** | Dans le style Transparent, distance entre ce que le limiteur ajoute et ce que l'oreille pourrait entendre derrière la musique. 0 % : 3 dB dessous, le niveau bouge le moins. 100 % : 15 dB dessous, et le niveau bouge davantage |
+| **Attack** | Dans le style Transparent, de 2 à 20 ms, 12 par défaut : le temps que met le niveau à descendre avant une crête, pour la part du travail que les impulsions lui laissent. Court : le niveau bouge moins longtemps, mais les graves et les accords tenus y perdent en pureté. Long : le mouvement est plus lisse |
+| **Release** (Transparent) | De 10 à 1000 ms, 50 par défaut : la vitesse à laquelle le niveau remonte après une crête. Court : la sonie reste, le niveau bouge plus souvent. Long : il bouge moins souvent et reste baissé plus longtemps |
 | **Selectivity** | Sélectivité. 0 % : limiteur large bande. 100 % : les bandes qui font la crête prennent toute la réduction possible, 6 dB au plus par bande |
 | **Mid/Side** | Le centre (mid) et les côtés (side) de chaque bande perdent chacun leur part de la crête, au lieu de baisser ensemble. Sans effet à 0 % de sélectivité |
 | **Curseur à côté de Mid/Side** | Épargne le centre ou les côtés. À « Side 100% », les bandes ne touchent plus aux côtés : le centre prend la réduction, et l'étage large bande ce que le centre ne peut pas prendre |
@@ -73,12 +75,12 @@ Avec 3 secondes d'avance, le gain descend en 2 secondes environ, et remonte de 1
 
 1. À chaque instant, le limiteur calcule ce que la musique masque, bande par bande, et en tire la forme d'une impulsion de 10 ms : forte là où l'oreille est occupée, presque nulle là où on l'entendrait.
 2. Chaque crête vraie au-dessus du plafond perd une impulsion de cette forme. Leurs hauteurs sont cherchées ensemble, crête par crête et en plusieurs passes, pour que la somme touche juste le plafond. L'idée vient de l'écrêtage perceptif de Defraene et al.
-3. Cinq façons sont calculées côte à côte : les impulsions seules ; les impulsions après 25, 50 ou 75 % d'une réduction lente ; la réduction lente seule. Chacune tient le plafond, et le mélange de deux aussi.
-4. Toutes les 10 ms environ, ce que chacune ajoute est comparé à ce que la musique masque. La première qui reste dessous, avec la marge donnée par **Smoothness**, est prise. Une note tenue seule ne cache rien : elle reçoit la réduction lente seule, et reste pure.
+3. Cinq façons sont calculées côte à côte : les impulsions seules ; les impulsions après 25, 50 ou 75 % d'une réduction lisse du niveau, dont **Attack** et **Release** sont les temps ; cette réduction seule. Chacune tient le plafond, et le mélange de deux aussi.
+4. Toutes les 10 ms environ, ce que chacune ajoute est comparé à ce que la musique masque, deux fois : sur 43 ms, la finesse avec laquelle l'oreille sépare les notes, et sur 5 ms, celle avec laquelle elle sépare les instants. Une impulsion cachée dans un accord peut encore s'entendre juste avant l'attaque qui l'a demandée. La première qui reste dessous, avec la marge donnée par **Smoothness**, est prise. Une note tenue seule ne cache rien : elle reçoit la réduction lisse seule, et reste pure. **Release** est tenu 20 ms au moins avant de commencer : l'écart entre deux crêtes d'un son grave.
 5. **Clip** accepte une marge plus courte, 3 dB sous le seuil, tant que les impulsions ne prennent pas plus que la profondeur demandée sur chaque crête. Il n'a donc plus d'effet quand **Smoothness** est à 0 %.
 6. L'étage en crête vraie décrit plus bas prend le reste, quelques centièmes de décibel.
 
-La réduction lente est la même pour les deux canaux. Les impulsions sont propres à chacun, et durent trop peu pour déplacer l'image.
+La réduction lisse est la même pour les deux canaux. Les impulsions sont propres à chacun, et durent trop peu pour déplacer l'image.
 
 Dans l'application, **Peaks** est ce que les crêtes perdent, clip compris, **Level** ce que perd tout le signal. Dans le plugin, le clip a sa propre bande.
 
@@ -110,10 +112,10 @@ Quatre extraits de 25 secondes (*Egmont*, *Le Roi de la montagne*, une variation
 
 | | Selective, +3 LU | Transparent, +3 LU | Selective, +4,5 LU | Transparent, +4,5 LU |
 |---|---|---|---|---|
-| Gain nécessaire | 5,6 dB | 3,1 dB | 11,1 dB | 5,0 dB |
-| Changement de timbre | 0,60 dB | 0,09 dB | 0,87 dB | 0,22 dB |
-| Variation du niveau | 0,84 dB | 0,12 dB | 1,53 dB | 0,51 dB |
-| Écart perçu selon Zimtohrli (x 1000) | 0,31 | 0,02 | 1,00 | 0,10 |
+| Gain nécessaire | 5,6 dB | 3,3 dB | 11,1 dB | 6,0 dB |
+| Changement de timbre | 0,60 dB | 0,11 dB | 0,87 dB | 0,28 dB |
+| Variation du niveau | 0,84 dB | 0,40 dB | 1,53 dB | 1,12 dB |
+| Écart perçu selon Zimtohrli (x 1000) | 0,31 | 0,11 | 1,00 | 0,76 |
 
 Le style Transparent de la 0.17 baissait le gain autour de chaque crête, et son écrêteur rabotait chacune. Mêmes extraits, avec et sans 3 dB d'écrêtage. Le bruit ajouté est donné par rapport à ce que la musique masque, dans le centième le plus exposé du temps ; au-dessus de 0 dB, il s'entend :
 
@@ -123,9 +125,18 @@ Le style Transparent de la 0.17 baissait le gain autour de chaque crête, et son
 | Variation du niveau | 0,97 dB | 0,51 dB | 0,87 dB | 0,43 dB |
 | Écart perçu selon Zimtohrli (x 1000) | 0,40 | 0,10 | 0,62 | 0,09 |
 
+La 0.18 ne jugeait ses impulsions que sur 43 ms : sur 5 ms, elles ressortaient, surtout au piano et au quatuor. La 0.20 les juge aux deux échelles, et son gain remonte en 50 ms au lieu de 500. Elle ajoute moins de bruit, et bouge davantage le niveau. **Smoothness** à 0 % donne à peu près l'équilibre de la 0.18 :
+
+| +4,5 LU, sans clip | 0.18 | 0.20 |
+|---|---|---|
+| Bruit ajouté, sur 43 ms | -10 dB | -13 dB |
+| Bruit ajouté, sur 5 ms, dans le millième le plus exposé du temps | -5 dB | -8 dB |
+| Variation du niveau | 0,51 dB | 1,12 dB |
+| Écart perçu selon Zimtohrli (x 1000) | 0,10 | 0,76 |
+
 Zimtohrli est un modèle d'audition publié par Google. Ce sont des modèles et des mesures, pas une écoute, et aucun autre limiteur du commerce n'a été mesuré.
 
-Un son tenu de 30, 40, 220 ou 1000 Hz, 3 dB au-dessus du plafond, sans écrêtage : harmoniques sous -150 dB. Une attaque isolée : le signal change pendant 11 ms. Charge : 1 à 10 % d'un cœur à 48 kHz, 4 à 13 % à 192 kHz.
+Un son tenu de 30, 40, 220 ou 1000 Hz, 3 dB au-dessus du plafond, sans écrêtage : harmoniques sous -150 dB. Une attaque isolée, à 100 % de **Smoothness** : le niveau est baissé de 10 ms avant elle à 70 ms après. Charge : 2 à 11 % d'un cœur à 48 kHz, 5 à 17 % à 192 kHz.
 
 Les mesures qui suivent sont celles du style Selective et de l'écrêteur.
 
@@ -253,7 +264,7 @@ Plusieurs fichiers forment un album, dans l'ordre de leurs noms. Tous reçoivent
     oreades-render file.wav --gain 4 --ceiling -1 --smoothness 50
     oreades-render file.wav --gain 4 --ceiling -1 --selectivity 60 --clip 2 --softness 50 --mid-side --protect 60
 
-`--style transparent` (par défaut) ou `selective` choisit le style ; `--selectivity`, `--release`, `--mid-side` et `--protect` choisissent Selective d'eux-mêmes. `--release steady`, `short` ou `fitted` choisit le retour. `--short-peak 1 --long-peak 3.5` change les deux durées de l'écrêteur du style Selective, en millisecondes, pour les essayer à l'oreille.
+`--style transparent` (par défaut) ou `selective` choisit le style ; `--attack 12` et `--release-time 50` sont les temps du style Transparent, en millisecondes ; `--selectivity`, `--release`, `--mid-side` et `--protect` choisissent Selective d'eux-mêmes. `--release steady`, `short` ou `fitted` choisit le retour. `--short-peak 1 --long-peak 3.5` change les deux durées de l'écrêteur du style Selective, en millisecondes, pour les essayer à l'oreille.
 
 Écrit `file.master.wav` et `file.delta.wav` à côté du fichier (master + delta = le fichier avec son gain), et affiche la crête vraie et la sonie avant et après, la sonie prise par le limiteur, la part d'échantillons modifiés, le niveau de ce qui est retiré et la réduction la plus forte. Fichiers mono ou stéréo, 16, 24 ou 32 bits, RF64 compris. Sortie en 32 bits flottant, ou avec dither en `--bits 24` ou `--bits 16`. `--folder` choisit le dossier. Un rendu précédent n'est pas écrasé, sauf avec `--overwrite`. Sans réglage, la commande affiche la liste complète.
 

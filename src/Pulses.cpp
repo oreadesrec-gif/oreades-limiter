@@ -7,10 +7,10 @@ namespace limiter
 namespace
 {
 constexpr double kPi = 3.14159265358979323846;
-constexpr float kPart[Pulses::kWays] { 0.0f, 0.25f, 0.5f, 0.75f, 1.0f };   // of the slow reduction, under the pulses
+constexpr float kPart[Pulses::kWays] { 0.0f, 0.25f, 0.5f, 0.75f, 1.0f };   // of the smooth reduction, under the pulses
 constexpr float kClipMargin = -3.0f;                   // dB: what the clip adds may come this close to the threshold
 constexpr float kTooMuch = 2.0f;                       // dB over the margin from where the pulses are given up altogether
-constexpr float kFall = 0.1f;                          // ways per hop: about 0.4 s from the slow reduction back to the pulses alone
+constexpr float kBrief = 4.0f;                         // dB: how much better it must be hidden over 5 ms than over 43, where the ear averages
 constexpr float kLast = (float) (Pulses::kWays - 1);
 constexpr float kFollow = 0.5f;                        // how closely the spectrum of a pulse follows the threshold (in dB): 1 would leave it too narrow for its length
 constexpr int kPasses = 16;                            // over the crests, each hop; a crest is there for two hops
@@ -38,6 +38,7 @@ void shift (std::vector<float>& v, int by) noexcept
                   two hops before its centre */
 void Pulses::prepare (double sampleRate, int room)
 {
+    rate = sampleRate;
     hop = hopAt (sampleRate);
     size = 4 * hop;
     fine = std::max (1, 4 * 512 / hop);
@@ -47,6 +48,9 @@ void Pulses::prepare (double sampleRate, int room)
 
     masking.prepare (sampleRate, size, hop);
     for (auto& f : frames) masking.prepare (f);
+    brief = hop / 2;
+    closely.prepare (sampleRate, brief, brief / 2);
+    for (auto& f : moments) closely.prepare (f);
 
     // the pulses: a spectrum taken from the threshold, which stops under 21.5 kHz
     const int bins = size * fine;
@@ -97,11 +101,14 @@ void Pulses::prepare (double sampleRate, int room)
     takenL.assign ((size_t) size, 0.0f);
     takenR = takenL;
 
-    // The slow reduction must be known two hops after its peak, a little ahead of it for the half taps.
+    // The smooth reduction must be known two hops after its peak, a little ahead of it for the half taps.
     attack = 2 * hop - kTaps;
+    asked.assign ((size_t) (2 * attack + 8), 0.0f);
+    leapDecay = (float) std::exp (-1.0 / (0.005 * sampleRate));
+    slowly.prepare (3, attack - 3);   // both ends of the range, so that a change allocates nothing later
     slowly.prepare (attack, 0);
-    steadyDecay = (float) std::exp (-1.0 / (0.5 * sampleRate));
-    wait = (int) std::lround (0.050 * sampleRate);
+    coming = 0;
+    releaseNow = 0.0f;
     reset();
 }
 
@@ -116,8 +123,13 @@ void Pulses::reset() noexcept
     for (auto& w : height) for (auto& c : w) std::fill (c.begin(), c.end(), 0.0f);
     for (auto& f : frames) f.known = false;
     masking.forget();
+    closely.forget();
+    for (auto& c : closest) c.fill (-90.0f);
     slowly.reset();
-    steady = 0.0f;
+    std::fill (asked.begin(), asked.end(), 0.0f);
+    steady = leap = 0.0f;
+    askedPos = 0;
+    newTimes();
     waiting = hopPos = turns = sparePos = 0;
     unit = allDone;
     needAge = slowAge = 1 << 29;
@@ -235,11 +247,49 @@ void Pulses::solve (int way, int channel) noexcept
     }
 }
 
-/** Is this way hidden enough? Each asks more of the slow reduction, and the first that is, is taken.
+void Pulses::setTimes (float a, float r) noexcept { attackSeconds = a; releaseSeconds = r; }
+
+/** Takes the times asked for. A new attack is a new smoothing: it is given the last of what
+    it would have had, and what is left between the two goes in a few milliseconds. */
+void Pulses::newTimes() noexcept
+{
+    if (releaseNow != releaseSeconds)
+    {
+        releaseNow = releaseSeconds;
+        const double seconds = std::max (0.001, (double) releaseNow);
+        steadyDecay = (float) std::exp (-1.0 / (seconds * rate));
+        wait = (int) std::lround (std::clamp (0.1 * seconds, 0.020, 0.050) * rate);   // from one crest to the next of a low note
+        fall = (float) (kLast * hop / ((0.9 * seconds + 0.04) * rate));               // the pulses take the work back no faster than the level does
+    }
+    const int wanted_ = std::clamp ((int) std::lround (attackSeconds * rate), 3, attack);
+    if (wanted_ == coming) return;
+    coming = wanted_;
+    slowly.prepare (coming, attack - coming);
+    const float before_ = under[(size_t) (at (0) + hopPos - attack)];
+    float last = 0.0f;
+    for (size_t i = 0; i < asked.size(); ++i) last = slowly.process (asked[((size_t) askedPos + i) % asked.size()]);
+    leap = before_ - last;
+}
+
+/** What a way adds, over 5 ms where the 43 above are taken as a whole: the worst of the two hops in the middle of the frame. */
+float Pulses::moment (int way) noexcept
+{
+    const auto from_ = [this] (size_t k) { return (size_t) (at (6) + ((int) k * 2 - 1) * brief / 4); };
+    if (way == 0) for (size_t k = 0; k < moments.size(); ++k) closely.listen (signal[0].data() + from_ (k), signal[1].data() + from_ (k), moments[k]);
+    auto& c = closest[(size_t) way];
+    c[1] = c[0];
+    c[0] = -90.0f;
+    for (size_t k = 0; k < moments.size(); ++k)
+        c[0] = std::max (c[0], closely.audible (sum[(size_t) way][0].data() + from_ (k), sum[(size_t) way][1].data() + from_ (k), moments[k]) + kBrief);
+    return std::max (c[0], c[1]);
+}
+
+/** Is this way hidden enough? Each asks more of the smooth reduction, and the first that is, is taken.
     With a clip there are two answers: the one for the margin, and the one for the clip,
     which may come closer to the threshold but leaves the pulses no more than its depth. */
 void Pulses::study (int way) noexcept
 {
+    const float closer = moment (way);
     if (found >= 0.0f) return;
     const auto& f = frame (6);
     const size_t first = (size_t) at (8);
@@ -256,18 +306,18 @@ void Pulses::study (int way) noexcept
         takenL[(size_t) n] = xl[n] * kPart[way] * u[n] + l[n];
         takenR[(size_t) n] = xr[n] * kPart[way] * u[n] + r[n];
     }
-    const float now = masking.audible (takenL.data(), takenR.data(), f);
+    const float now = std::max (masking.audible (takenL.data(), takenR.data(), f), closer);
     const auto answer = [&] (float enough)   // -1: a later way will tell
     {
         if (now <= enough) return way == 0 ? 0.0f : (float) (way - 1) + std::clamp ((before - enough) / std::max (before - now, 1.0e-3f), 0.0f, 1.0f);
-        return way == kPulsed - 1 ? (float) way + std::min (1.0f, (now - enough) / kTooMuch) : -1.0f;   // the slow reduction alone adds nothing: a held note stays pure
+        return way == kPulsed - 1 ? (float) way + std::min (1.0f, (now - enough) / kTooMuch) : -1.0f;   // the smooth reduction alone adds nothing: a held note stays pure
     };
     if (nearly < 0.0f) nearly = answer (std::max (margin, kClipMargin));
     found = plain = answer (margin);
     if (found > 0.0f && clip < 1.0f)
     {
         const float need = *std::max_element (wanted.begin() + (std::ptrdiff_t) first, wanted.begin() + (std::ptrdiff_t) first + size);
-        const float share = need > 0.0f ? std::max (0.0f, (1.0f - (1.0f - need) / clip) / need) : 0.0f;   // of the slow reduction, from where the pulses take no more than the clip
+        const float share = need > 0.0f ? std::max (0.0f, (1.0f - (1.0f - need) / clip) / need) : 0.0f;   // of the smooth reduction, from where the pulses take no more than the clip
         found = std::min (found, std::max (nearly, share * kLast));
     }
     before = now;
@@ -281,19 +331,19 @@ void Pulses::runUnit (int which) noexcept
     else study (which - studyFirst);
 }
 
-void Pulses::Course::next (float wayFound) noexcept
+void Pulses::Course::next (float wayFound, float fall) noexcept
 {
     raw[2] = raw[1]; raw[1] = raw[0]; raw[0] = wayFound;
     from = to;
-    to = std::max ({ raw[0], raw[1], raw[2], from - kFall });   // back to the pulses alone, it goes slowly
+    to = std::max ({ raw[0], raw[1], raw[2], from - fall });   // back to the pulses alone, it goes no faster than the level
 }
 
 /** A hop is complete. */
 void Pulses::turn() noexcept
 {
     while (unit < allDone) runUnit (unit++);
-    course.next (working ? std::max (0.0f, found) : 0.0f);
-    unclipped.next (working ? std::max (0.0f, plain) : 0.0f);
+    course.next (working ? std::max (0.0f, found) : 0.0f, fall);
+    unclipped.next (working ? std::max (0.0f, plain) : 0.0f, fall);
     hopPos = 0;
     ++turns;
 
@@ -318,6 +368,8 @@ void Pulses::turn() noexcept
     {
         frame (2).known = false;
         masking.forget();
+        closely.forget();
+        for (auto& c : closest) c.fill (-90.0f);
         return;
     }
     found = nearly = plain = -1.0f;
@@ -334,6 +386,7 @@ Pulses::Taken Pulses::process (float l, float r, float need, float target) noexc
         l = *early[0].at (sparePos, spare); r = *early[1].at (sparePos, spare); need = *early[2].at (sparePos, spare);
     }
     level = target;
+    if (hopPos == 0) newTimes();
     const size_t now = (size_t) (at (0) + hopPos);
     signal[0][now] = l;
     signal[1][now] = r;
@@ -347,7 +400,11 @@ Pulses::Taken Pulses::process (float l, float r, float need, float target) noexc
         else if (waiting > 0) --waiting;
         else steady = std::max (need, steady * steadyDecay);
         if (steady < 1.0e-5f) steady = 0.0f;
-        const float slow = slowly.process (steady);
+        asked[(size_t) askedPos] = steady;
+        if (++askedPos == (int) asked.size()) askedPos = 0;
+        leap *= leapDecay;
+        if (std::abs (leap) < 1.0e-6f) leap = 0.0f;
+        const float slow = std::max (0.0f, slowly.process (steady) + leap);
         under[now - (size_t) (attack - 1)] = slow;
         slowAge = steady > 0.0f || slow > 0.0f ? 0 : slowAge + 1;
     }

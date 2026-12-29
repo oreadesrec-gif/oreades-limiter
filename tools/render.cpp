@@ -344,6 +344,8 @@ void usage()
                  "  --style transparent transparent (default): peaks taken down by short pulses that the music hides, the level left alone;\n"
                  "                      selective: lowers only the bands that make the peak. The settings marked (selective) choose it\n"
                  "  --smoothness 50     transparent style, from 0 (the level moves the least) to 100%% (what is added is the best hidden) (default 50)\n"
+                 "  --attack 12         transparent style, in ms: over how long the level comes down before a peak (2 to 20, default 12)\n"
+                 "  --release-time 50   transparent style, in ms: how fast the level comes back after a peak (10 to 1000, default 50)\n"
                  "  --selectivity 60    (selective) from 0 to 100%% (default 60)\n"
                  "  --clip 2            how much of a peak may be shaved rather than turned down, in dB (default 0)\n"
                  "  --softness 50       (selective) softness of the clip, from 0 to 100%% (default 0: hard)\n"
@@ -409,6 +411,8 @@ int main_ (const std::vector<fs::path>& args)
             styleGiven = true;
         }
         else if (a == "--smoothness") ok = value (0.0, 100.0, set.smoothness);
+        else if (a == "--attack") ok = value (2.0, 20.0, set.attack);
+        else if (a == "--release-time") ok = value (10.0, 1000.0, set.release);
         else if (a == "--selectivity") { ok = value (0.0, 100.0, set.selectivity); implied = true; }
         else if (a == "--clip") ok = value (0.0, 6.0, set.clip);
         else if (a == "--softness") ok = value (0.0, 100.0, set.softness);

@@ -170,7 +170,7 @@ private:
     // the advanced panel: three groups, in the order of the signal
     std::array<juce::Rectangle<int>, 3> cards;
     std::array<Fine, 4> lift;                 // under, strength, room, ahead
-    Fine clip, softness, spared;
+    Fine clip, softness, spared, attack, letGo;
     juce::ToggleButton midSide;
     juce::Label releaseName;
     Choices release;

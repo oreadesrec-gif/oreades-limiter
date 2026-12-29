@@ -58,6 +58,8 @@ public:
     /** Transparent: how far what the limiter adds stays under the masking threshold of the
         music. 0 = 3 dB under it, the level moves the least; 1 = 15 dB under it, the purest. */
     void setSmoothness (float amount) noexcept  { smoothness = amount; }
+    /** Transparent: the smooth reduction, where it takes a part. Over how long it comes before a peak (0.002 to 0.020 s) and how fast it goes. */
+    void setTimes (float attackSeconds, float releaseSeconds) noexcept { attack = attackSeconds; release_ = releaseSeconds; }
     /** Selective, like all that follows but the clipper: 0 = a wideband limiter, 1 = the bands that make the peak take all they can. */
     void setSelectivity (float amount) noexcept { selectivity = amount; }
     /** What the clipper leaves of a crest at most: 1 = off, 0.5 = up to 6 dB clipped. */
@@ -133,7 +135,7 @@ private:
 
     Pulses pulses;
     Ring theirs;                     // 1 where the sample came in under the selective style: its peaks are for the bands
-    // For the display, on their way through the last stage: what the peaks lost to the pulses, how much of it for the clip, the whole signal to the slow reduction, and the band that loses most.
+    // For the display, on their way through the last stage: what the peaks lost to the pulses, how much of it for the clip, the whole signal to the smooth reduction, and the band that loses most.
     std::vector<float> peakTrail, sharedTrail, levelTrail, bandTrail;
     Ring clips;                      // what the clipper takes, as it takes it
     std::array<ReleaseState, kParts> release;
@@ -153,7 +155,7 @@ private:
     std::atomic<float> midSideBias { 0.0f };
     std::atomic<bool> midSide { false };
     std::atomic<int> style { transparent };
-    std::atomic<float> smoothness { 0.5f };
+    std::atomic<float> smoothness { 0.5f }, attack { 0.012f }, release_ { 0.05f };
     std::atomic<int> returnStyle { ReleaseState::shortened };
     std::vector<float> outOriginal[2], outDriven[2], outWhole, outPart, outClipped;
     std::array<std::atomic<float>, kParts> bandMeter {};

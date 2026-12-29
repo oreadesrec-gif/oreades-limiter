@@ -1041,8 +1041,13 @@ FileComponent::FileComponent (bool withAudio) : audioWanted (withAudio)
     clip.setRange (0.0, 6.0, 0.1);
     fine (ceiling, -6.0, 0.0, -1.0, 104, "", [] (double v) { return number ((float) v) + " dBTP"; });
     ceiling.setRange (-6.0, 0.0, 0.1);
-    fine (smoothness, 0.0, 100.0, 50.0, 48, "How far what the limiter adds stays under what the ear can hear behind the music. 0%: just under it, the level moves the least. 100%: far under it, and the slow gain does more of the work.",
+    fine (smoothness, 0.0, 100.0, 50.0, 48, "How far what the limiter adds stays under what the ear can hear behind the music. 0%: just under it, the level moves the least. 100%: far under it, and the level moves more.",
           [] (double v) { return juce::String (juce::roundToInt (v)) + "%"; });
+    fine (attack, 2.0, 20.0, 12.0, 104, "Over how long the level comes down before a peak, in the part of the work the pulses leave to it. Short: the level moves less. Long: it moves more smoothly.",
+          [] (double v) { return "attack " + juce::String (juce::roundToInt (v)) + " ms"; });
+    fine (letGo, 10.0, 1000.0, 50.0, 104, "How fast the level comes back after a peak. Short: the level stays up, and moves more often. Long: it moves less often, and stays down longer.",
+          [] (double v) { return "release " + juce::String (juce::roundToInt (v)) + " ms"; });
+    letGo.setSkewFactorFromMidPoint (100.0);
     fine (selectivity, 0.0, 100.0, 60.0, 48, tips[2], [] (double v) { return juce::String (juce::roundToInt (v)) + "%"; });
     fine (softness, 0.0, 100.0, 0.0, 104, "Selective style only. 0%: hard clip. Higher, the corner becomes a curve that starts under the clip level, with fewer high harmonics. The peak ends at the same height.",
           [] (double v) { return "softness " + juce::String (juce::roundToInt (v)) + "%"; });
@@ -1216,6 +1221,8 @@ Settings FileComponent::settings() const
     s.ceiling = ceiling.getValue();
     s.style = style.index();
     s.smoothness = smoothness.getValue();
+    s.attack = attack.getValue();
+    s.release = letGo.getValue();
     s.selectivity = selectivity.getValue();
     s.softness = softness.getValue();
     s.returnStyle = release.index();
@@ -1298,7 +1305,7 @@ void FileComponent::settingsChanged()
     spared.setEnabled (s.midSide);
     wave.setSelective (bands);
     list.setSelective (bands);
-    for (auto* c : std::initializer_list<juce::Component*> { &smoothness, &smoothnessName }) c->setVisible (! bands);
+    for (auto* c : std::initializer_list<juce::Component*> { &smoothness, &smoothnessName, &attack, &letGo }) c->setVisible (! bands);
     for (auto* c : std::initializer_list<juce::Component*> { &selectivity, &selectivityName, &release, &releaseName, &midSide, &spared }) c->setVisible (bands);
     range.setEnabled (rangeOn.getToggleState());
     rangeFrom.setEnabled (rangeOn.getToggleState());
@@ -1792,7 +1799,7 @@ void FileComponent::poll()
 //==============================================================================
 std::vector<std::pair<const char*, const juce::Slider*>> FileComponent::sliders() const
 {
-    return { { "gain", &gainKnob.slider }, { "clip", &clip }, { "ceiling", &ceiling }, { "smoothness", &smoothness }, { "selectivity", &selectivity }, { "loudness", &target.slider },
+    return { { "gain", &gainKnob.slider }, { "clip", &clip }, { "ceiling", &ceiling }, { "smoothness", &smoothness }, { "attackMs", &attack }, { "releaseMs", &letGo }, { "selectivity", &selectivity }, { "loudness", &target.slider },
              { "softness", &softness }, { "protect", &spared }, { "range", &range }, { "lift", &lift[0] }, { "liftBelow", &lift[1] }, { "liftStrength", &lift[2] },
              { "liftFloor", &lift[3] }, { "liftTime", &lift[4] } };
 }
@@ -2169,10 +2176,17 @@ void FileComponent::resized()
     {
         auto a = cards[2].reduced (12, 9);
         style.setBounds (a.removeFromTop (26));
-        auto large = a.withTrimmedTop (15).withHeight (24);
-        smoothnessName.setBounds (large.removeFromLeft (84));
-        smoothness.setBounds (large);
         a.removeFromTop (3);
+        {
+            auto b = a;
+            auto one = b.removeFromTop (24);
+            smoothnessName.setBounds (one.removeFromLeft (84));
+            smoothness.setBounds (one);
+            b.removeFromTop (1);
+            attack.setBounds (b.removeFromTop (25));
+            b.removeFromTop (1);
+            letGo.setBounds (b.removeFromTop (24));
+        }
         auto row = a.removeFromTop (24);
         selectivityName.setBounds (row.removeFromLeft (76));
         selectivity.setBounds (row);
