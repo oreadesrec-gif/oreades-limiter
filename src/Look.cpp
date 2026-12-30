@@ -320,9 +320,9 @@ void Fader::paint (juce::Graphics& g)
     const float alpha = slider.isEnabled() && isEnabled() ? 1.0f : 0.45f;
     g.setColour (ink.dim.withMultipliedAlpha (alpha));
     g.setFont (font (14.0f, 500));
-    g.drawText (name, 0, 0, getWidth(), 18, juce::Justification::centredLeft);
+    if (head() > 0) g.drawText (name, 0, 0, getWidth(), head(), juce::Justification::centredLeft);
     const float x = widthOf (font (figure, 300), slider.getTextFromValue (slider.getValue())) + figure * 0.18f;
-    const float bottom = (float) getHeight() - 24.0f, line = bottom - ((float) getHeight() - 42.0f) * 0.5f + figure * 0.34f;
+    const float bottom = (float) getHeight() - 24.0f, line = bottom - ((float) (getHeight() - head()) - 24.0f) * 0.5f + figure * 0.34f;
     g.setFont (font (figure * 0.37f, 400));
     g.drawText (unit, juce::Rectangle<float> (x, line - 24.0f, (float) getWidth() - x, 24.0f), juce::Justification::bottomLeft);
 }

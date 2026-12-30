@@ -132,6 +132,8 @@ public:
 
 private:
     void showStyle (int);
+    int roomFor (int height) const;           // what the screen allows of it
+    int given = 0;                            // of the landscape, to the advanced settings, on a small screen
     void timerCallback() override { refresh(); }
     void choosePreset();
     void savePreset();
@@ -143,7 +145,7 @@ private:
         std::unique_ptr<Attachment> link;
     };
 
-    static constexpr int kAdvanced = 192, kControls = 114, kLeast = 640, kUsual = 800;
+    static constexpr int kAdvanced = 246, kControls = 114, kLeast = 640, kUsual = 800;
 
     LimiterProcessor& processor;
     LimiterLook skyLook { true }, groundLook { false };
@@ -169,7 +171,15 @@ private:
 
     // the advanced panel: three groups, in the order of the signal
     std::array<juce::Rectangle<int>, 3> cards;
-    juce::Rectangle<int> phaseCard;           // over them, on one line
+    juce::Rectangle<int> grainCard, phaseCard;   // over them, a line each
+    Choices grain;
+    juce::ParameterAttachment grainLink;
+    Fine grainLevel;
+    juce::ToggleButton flutter;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> flutterLink;
+    juce::Label grainStatus;
+    float onTape = -100.0f;                   // the highest peak of the last moments, dB
+    void showGrain();
     Choices phase;
     juce::ParameterAttachment phaseLink;
     juce::TextButton learnButton { "Learn" };

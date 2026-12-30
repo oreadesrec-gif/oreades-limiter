@@ -217,6 +217,8 @@ Ride compose (const std::vector<double>& blocks, int hop, const Settings& set, d
     return second;
 }
 
+void setTape (Tape& tape, const Settings& set) { tape.set ((Tape::Machine) set.grain, (float) fromDb (set.grainLevel), set.flutter); }
+
 std::string render (const fs::path& input, const fs::path& masterPath, const fs::path& deltaPath, const Settings& set, const Analysis& file,
                     const PhaseShape& shape, Result& res, const Ride* ride, Progress* progress)
 {
@@ -238,6 +240,9 @@ std::string render (const fs::path& input, const fs::path& masterPath, const fs:
     engine.setMidSideBias ((float) (set.protect * 0.01));
     engine.setReturn (set.returnStyle);
     engine.prepare (in.rate, kBlock);
+    Tape tape;
+    const bool taped = set.grain != Tape::off;
+    if (taped) { tape.prepare (in.rate); setTape (tape, set); }
     PhaseFilter phase;
     const bool filtered = ! shape.flat();
     if (filtered)
@@ -275,7 +280,7 @@ std::string render (const fs::path& input, const fs::path& masterPath, const fs:
 
     // The master is drawn like the file; what each stage took is kept every 5 ms,
     // at the place in the file where it was taken.
-    const int latency = engine.latency() + (filtered ? phase.latency() : 0), step = std::max (32, (int) std::lround (in.rate * 0.005));
+    const int latency = engine.latency() + (taped ? tape.latency() : 0) + (filtered ? phase.latency() : 0), step = std::max (32, (int) std::lround (in.rate * 0.005));
     const size_t steps = (size_t) (in.frames / (uint64_t) step) + 1, points = (size_t) (in.frames / (uint64_t) file.bucket) + 1;
     res = Result();
     res.bucket = file.bucket;
@@ -314,6 +319,7 @@ std::string render (const fs::path& input, const fs::path& masterPath, const fs:
                 left[(size_t) i] *= g; right[(size_t) i] *= g;
             }
 
+        if (taped) tape.process (left.data(), right.data(), n);
         if (filtered) phase.process (left.data(), right.data(), n);
 
         // in small pieces, to know where each reduction falls
@@ -398,6 +404,7 @@ std::string render (const fs::path& input, const fs::path& masterPath, const fs:
 
     res.speed = file.seconds() / std::max (1.0e-6, std::chrono::duration<double> (std::chrono::steady_clock::now() - begin).count());
     res.peakOut = dB (peakOut.peak);
+    if (taped) res.onTape = dB (tape.takePeak());
     res.blocks = std::move (blocks.blocks);
     res.lufsDriven = loudDriven.integrated; res.lufsOut = loudOut.integrated; res.rangeOut = loudOut.range;
     res.changed = in.frames ? (double) changed / (double) in.frames : 0.0;
@@ -465,7 +472,7 @@ std::string timecode (double seconds)
 
 bool copies (const Analysis& a, const Settings& set, bool ridden)
 {
-    return ! ridden && set.phase == PhaseShape::off && std::abs (set.gain) < 1.0e-9 && (set.bits == 32 || (! a.isFloat && a.bits <= set.bits));
+    return ! ridden && set.grain == Tape::off && set.phase == PhaseShape::off && std::abs (set.gain) < 1.0e-9 && (set.bits == 32 || (! a.isFloat && a.bits <= set.bits));
 }
 
 /** Whether this second is made of notes: most of its power, from 120 Hz to 4 kHz,
@@ -648,7 +655,7 @@ Estimate estimate (const Analysis& a, double gainDb, double ceilingDb, const Rid
     return e;
 }
 
-/** Finds the phase filter of a file: read once, with its ride, for the pieces that
+/** Finds the phase filter of a file: read once, with its ride and its grain, for the pieces that
     press most on the ceiling, then once more to check that it helps the whole of it. */
 static std::string choosePhase (const fs::path& input, const Settings& set, const Analysis& file, const Ride& ride, PhaseChoice& choice, Progress* progress)
 {
@@ -666,6 +673,8 @@ static std::string choosePhase (const fs::path& input, const Settings& set, cons
         if (in.rate != file.rate || in.frames != file.frames) return "the file has changed since it was read: open it again";
         const size_t length = (size_t) finder.pieceLength(), step = (size_t) finder.step(), lead = (length - step) / 2;
         std::vector<float> left (lead, 0.0f), right (lead, 0.0f), l (kBlock), r (kBlock);
+        Tape tape;
+        if (set.grain != Tape::off) { tape.prepare (file.rate); setTape (tape, set); }
         const auto give = [&]
         {
             size_t at = 0;
@@ -679,8 +688,10 @@ static std::string choosePhase (const fs::path& input, const Settings& set, cons
             for (int i = 0; i < n; ++i)
             {
                 const float g = ride.gain.empty() ? 1.0f : ride.at (in.done - (uint64_t) n + (uint64_t) i);
-                left.push_back (l[(size_t) i] * g); right.push_back (r[(size_t) i] * g);
+                l[(size_t) i] *= g; r[(size_t) i] *= g;
             }
+            if (set.grain != Tape::off) tape.process (l.data(), r.data(), n);   // a few milliseconds late: of no matter here
+            left.insert (left.end(), l.begin(), l.begin() + n); right.insert (right.end(), r.begin(), r.begin() + n);
             if (left.size() >= 8 * length) give();
             if (progress != nullptr && progress->cancel) return "cancelled";
         }
@@ -904,6 +915,7 @@ std::string describe (const std::string& fileName, const std::string& masterName
         add (", mid/side");
         if (std::abs (set.protect) >= 0.5) add (" (%s protected %s%%)", set.protect > 0 ? "side" : "mid", num (std::abs (set.protect), 0).c_str());
     }
+    if (set.grain != Tape::off) add (", grain of a %s tape recorded at %s dB%s", set.grain == Tape::vintage ? "vintage" : "modern", signedNum (set.grainLevel).c_str(), set.flutter ? " with its flutter" : "");
     if (set.phase != PhaseShape::off) add (", phase %s", set.phase == PhaseShape::gentle ? "gentle" : "full");
     if (set.lift > 0.0) add (", quiet passages raised by %s dB at most (%s%% of the way to %s LUFS, held under %s LUFS)", num (set.lift).c_str(), num (set.liftStrength, 0).c_str(), num (set.liftBelow).c_str(), num (set.liftFloor).c_str());
     if (set.range > 0.0) add (", loudness range %s LU at most", num (set.range).c_str());
@@ -934,14 +946,15 @@ std::string describe (const std::string& fileName, const std::string& masterName
         }
     }
 
+    if (set.grain != Tape::off) add ("  grain                         : peaks recorded at %s dB over 320 nWb/m; the whole file goes through the tape\n\n", signedNum (r.onTape).c_str());
     if (set.phase != PhaseShape::off)
     {
         if (r.shape.flat()) add ("  phase filter                  : none that lightens the task of the limiter on this file, nothing was moved\n\n");
         else add ("  phase filter                  : the peaks press %s%% less on the ceiling, no level is changed at any frequency\n\n", num (100.0 * (1.0 - r.pressing), 0).c_str());
     }
     if (r.changed <= 0.0)
-        add ("  Nothing goes over the ceiling: the master is the original%s%s%s.\n", r.shape.flat() ? "" : " with its phase filter", rode ? " with its gain ride" : std::abs (set.gain) > 0.05 ? " with its gain" : "",
-             r.dithered ? (", dithered to " + std::to_string (set.bits) + " bits").c_str() : r.shape.flat() ? ", bit for bit" : "");
+        add ("  Nothing goes over the ceiling: the master is the original%s%s%s%s.\n", set.grain == Tape::off ? "" : " with its grain", r.shape.flat() ? "" : " with its phase filter", rode ? " with its gain ride" : std::abs (set.gain) > 0.05 ? " with its gain" : "",
+             r.dithered ? (", dithered to " + std::to_string (set.bits) + " bits").c_str() : r.shape.flat() && set.grain == Tape::off ? ", bit for bit" : "");
     else
     {
         if (r.lufsOut > -70.0 && r.lufsDriven > -70.0) add ("  loudness taken by the limiter : %s LU\n", num (r.lufsDriven - r.lufsOut, 2).c_str());

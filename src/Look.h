@@ -60,11 +60,12 @@ public:
     void showFigure (int decimals);
     void setName (juce::String n, juce::String u) { name = std::move (n); unit = std::move (u); repaint(); }
     void paint (juce::Graphics&) override;
-    void resized() override { slider.setBounds (getLocalBounds().withTrimmedTop (18)); }
+    void resized() override { slider.setBounds (getLocalBounds().withTrimmedTop (head())); }
     juce::Slider slider;
     static float figureOf (const juce::Slider&);       // 0: a small slider
 private:
     void sliderValueChanged (juce::Slider*) override { repaint(); }
+    int head() const { return getHeight() < 70 ? 0 : 18; }   // short of room, the figure goes before the name
     juce::String name, unit;
     const float figure;
 };

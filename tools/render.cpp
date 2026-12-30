@@ -374,6 +374,40 @@ int selfTest()
         set.gain = -12.0;
         error = run (source, masterPath, fs::path(), set, file, res[0], false);
         check (error.empty() && res[0].shape.flat() && res[0].changed == 0.0, "nothing over the ceiling: no phase filter");
+
+        // The grain: the file goes through the tape, comes out in its place, and the ceiling still holds. With the phase filter behind it too.
+        double worstFit = 1.0, lost[2] {}, residue[2] {};
+        for (int m = 0; m < 2 && error.empty(); ++m)
+        {
+            set = Settings();
+            set.gain = 2.0;
+            set.grain = m == 0 ? Tape::vintage : Tape::modern;
+            set.grainLevel = 0.0;   // these peaks are far over the rest
+            set.phase = m == 0 ? PhaseShape::off : PhaseShape::gentle;
+            error = run (source, masterPath, deltaPath, set, file, res[m], false);
+            WavIn in, d;
+            if (! error.empty() || ! in.open (masterPath).empty() || ! d.open (deltaPath).empty()) { error = "not written"; break; }
+            std::vector<float> ml (kBlock), mr (kBlock), dl (kBlock), dr (kBlock);
+            double both = 0.0, one = 0.0, other = 0.0;
+            for (int i = 0; i < n; i += kBlock)
+            {
+                const int got = in.next (ml.data(), mr.data());
+                d.next (dl.data(), dr.data());
+                for (int k = 0; k < got; ++k)
+                {
+                    const double a = ml[(size_t) k] + dl[(size_t) k], b = l[(size_t) (i + k)];
+                    both += a * b; one += a * a; other += b * b;
+                }
+            }
+            const double fit = both / std::sqrt (one * other);
+            if (m == 0) worstFit = fit;   // the phase filter moves the other one
+            lost[m] = 10.0 * std::log10 (one / other) - set.gain; residue[m] = res[m].onTape;
+        }
+        std::printf ("      %s through the tape: alike at %.4f, levels moved by %.2f and %.2f dB, peaks at %+.1f and %+.1f dB (%+.1f in the file), %.2f and %.2f dBTP out\n", error.c_str(), worstFit, lost[0], lost[1], residue[0], residue[1], file.truePeak, res[0].peakOut, res[1].peakOut);
+        check (error.empty() && worstFit > 0.99 && worstFit < 0.99999 && std::abs (lost[1]) < 0.6 && res[0].peakOut <= set.ceiling + 0.02 && res[1].peakOut <= set.ceiling + 0.02 && std::abs (residue[0] - residue[1]) < 0.01
+               && residue[0] <= file.truePeak && residue[0] > file.truePeak - 1.5, "the tape gives its grain, in time with the file, under the same ceiling");
+        const auto said = describe ("a", "b", "", set, file, res[1]);
+        check (said.find ("grain of a modern tape recorded at 0.0 dB") != std::string::npos && ! copies (file, set, false), "and the report says so");
     }
     for (const auto& p : { source, masterPath, deltaPath }) { std::error_code ignored; fs::remove (p, ignored); }
     std::printf ("\n%s\n", failures ? "FAILED" : "All good");
@@ -394,6 +428,10 @@ void usage()
                  "  --smoothness 50     transparent style, from 0 (the level moves the least) to 100%% (what is added is the best hidden) (default 50)\n"
                  "  --attack 12         transparent style, in ms: over how long the level comes down before a peak (2 to 20, default 12)\n"
                  "  --release-time 50   transparent style, in ms: how fast the level comes back after a peak (10 to 1000, default 50)\n"
+                 "  --grain vintage     plays the file through a tape machine before the limiter, for its grain: off (default), vintage (a tube\n"
+                 "                      machine of the early sixties) or modern (a transistor machine of the late seventies)\n"
+                 "  --grain-level 12    how hot the tape is, in dB: how far over 320 nWb/m a peak at full scale is recorded (0 to 30, default 12)\n"
+                 "  --flutter           lets the speed of the tape drift, as it did\n"
                  "  --phase gentle      rebuilds the peaks before the limiter with a filter found for each file, that changes no level at any frequency\n"
                  "                      but moves some of them by a fraction of a millisecond: off (default), gentle (0.56 ms from 500 Hz\n"
                  "                      up, the lowest published threshold) or full (more effect, up to 3 ms in the low end)\n"
@@ -419,7 +457,7 @@ void usage()
                  "  --overwrite         writes over the files of a former render, instead of numbering the new ones\n"
                  "  --bits 24           of the master: 32 (float, default), 24 or 16, with triangular dither; the delta is always 32-bit float\n"
                  "  --no-delta          does not write the file of what is removed\n\n"
-                 "Writes file.master.wav and file.delta.wav (master + delta = the file with its gain, its ride and its phase filter),\n"
+                 "Writes file.master.wav and file.delta.wav (master + delta = the file with its gain, its ride, its grain and its phase filter),\n"
                  "or file.master 2.wav if there is already one,\n"
                  "and prints what the limiter did. Mono or stereo files, PCM or float, RF64 included.\n\n");
 }
@@ -464,6 +502,16 @@ int main_ (const std::vector<fs::path>& args)
         else if (a == "--smoothness") ok = value (0.0, 100.0, set.smoothness);
         else if (a == "--attack") ok = value (2.0, 20.0, set.attack);
         else if (a == "--release-time") ok = value (10.0, 1000.0, set.release);
+        else if (a == "--grain")
+        {
+            const auto which = word();
+            if (which == "off") set.grain = limiter::Tape::off;
+            else if (which == "vintage") set.grain = limiter::Tape::vintage;
+            else if (which == "modern") set.grain = limiter::Tape::modern;
+            else ok = false;
+        }
+        else if (a == "--grain-level") ok = value (0.0, 30.0, set.grainLevel);
+        else if (a == "--flutter") set.flutter = true;
         else if (a == "--phase")
         {
             const auto which = word();

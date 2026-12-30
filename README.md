@@ -1,6 +1,6 @@
 # Oreades Limiter
 
-Limiteur de mastering VST3 qui rabote chaque crête sous ce que la musique cache, en touchant le moins possible au niveau. Version 0.21. Le plugin et l'outil de rendu sont en anglais ; les réglages ci-dessous portent leurs noms à l'écran.
+Limiteur de mastering VST3 qui rabote chaque crête sous ce que la musique cache, en touchant le moins possible au niveau. Version 0.22. Le plugin et l'outil de rendu sont en anglais ; les réglages ci-dessous portent leurs noms à l'écran.
 
 ## Installer
 
@@ -34,7 +34,7 @@ Sous le paysage, **Reduction** montre ce qui a été pris, instant par instant, 
 
 À droite : la valeur du moment, le maximum depuis la dernière remise à zéro (un clic sur le graphique) et l'échelle, qui s'agrandit toute seule de 3 à 24 dB. En survolant le graphique, on lit les valeurs de cet instant. La taille de la fenêtre est gardée avec la session.
 
-Trois réglages sont au sol : **Gain**, **Raise quiet passages** et celui du style choisi, **Smoothness** ou **Selectivity**. Le plafond, **Ceiling**, se tire à la souris sur les crêtes de sortie, à droite ; un double-clic permet de le taper. Le reste est dans **Advanced** : **Phase** sur une ligne, puis trois groupes, la remontée, l'écrêtage, le limiteur.
+Trois réglages sont au sol : **Gain**, **Raise quiet passages** et celui du style choisi, **Smoothness** ou **Selectivity**. Le plafond, **Ceiling**, se tire à la souris sur les crêtes de sortie, à droite ; un double-clic permet de le taper. Le reste est dans **Advanced** : **Grain** et **Phase**, une ligne chacun, puis trois groupes, la remontée, l'écrêtage, le limiteur.
 
 Le soleil ou la lune, en haut à droite, passe de la lumière du matin à celle du crépuscule. Le choix vaut pour le plugin et pour l'application, et il est gardé d'une session à l'autre. Un clic sur les mesures les remet à zéro.
 
@@ -51,6 +51,9 @@ Le soleil ou la lune, en haut à droite, passe de la lumière du matin à celle 
 | **Smoothness** | Dans le style Transparent, distance entre ce que le limiteur ajoute et ce que l'oreille pourrait entendre derrière la musique. 0 % : 3 dB dessous, le niveau bouge le moins. 100 % : 15 dB dessous, et le niveau bouge davantage |
 | **Attack** | Dans le style Transparent, de 2 à 20 ms, 12 par défaut : le temps que met le niveau à descendre avant une crête, pour la part du travail que les impulsions lui laissent. Court : le niveau bouge moins longtemps, mais les graves et les accords tenus y perdent en pureté. Long : le mouvement est plus lisse |
 | **Release** (Transparent) | De 10 à 1000 ms, 50 par défaut : la vitesse à laquelle le niveau remonte après une crête. Court : la sonie reste, le niveau bouge plus souvent. Long : il bouge moins souvent et reste baissé plus longtemps |
+| **Grain** | **Off** (par défaut) : pas de bande. **Vintage** et **Modern** : la musique passe par une machine à bande avant le limiteur, pour sa couleur (voir plus bas). Ce n'est pas transparent, et ce n'est pas fait pour l'être. L'allumer ou l'éteindre change la latence : à faire à l'arrêt |
+| **level** (Grain) | Niveau d'enregistrement, de 0 à +30 dB, +12 par défaut : à combien au-dessus de 320 nWb/m une crête à 0 dBFS arrive sur la bande. Il fait l'essentiel du caractère. À droite, le niveau réel des crêtes de la musique sur la bande. Indépendant de **Gain** |
+| **Flutter** | Coupé par défaut. La vitesse de la bande varie un peu, comme en vrai. Peut s'entendre sur les notes tenues, le piano surtout |
 | **Phase** | **Off** (par défaut) : rien n'est déplacé, ce qui passe sous le plafond sort tel quel. **Gentle** et **Full** : un filtre trouvé pour le morceau, avant l'écrêtage et le limiteur, rend les crêtes moins hautes sans changer aucun niveau (voir plus bas). Dans le plugin : **Learn**, jouer les passages les plus forts ou tout le morceau, **Stop**. Les filtres sont enregistrés avec la session. Régler le gain et le plafond d'abord. Ajoute environ 50 ms de latence |
 | **Selectivity** | Sélectivité. 0 % : limiteur large bande. 100 % : les bandes qui font la crête prennent toute la réduction possible, 6 dB au plus par bande |
 | **Mid/Side** | Le centre (mid) et les côtés (side) de chaque bande perdent chacun leur part de la crête, au lieu de baisser ensemble. Sans effet à 0 % de sélectivité |
@@ -95,7 +98,7 @@ Dans l'application, **Peaks** est ce que les crêtes perdent, clip compris, **Le
 
 En stéréo, les deux canaux partagent les mêmes réductions : l'image ne bouge pas. En Mid/Side, chaque bande est séparée en centre (G+D) et côtés (G-D), et la répartition de l'étape 2 se fait sur ces 44 parts : une crête faite par le centre laisse les côtés intacts. L'étage large bande reste lié gauche/droite dans les deux cas.
 
-Latence : environ 110 ms, annoncée à l'hôte, la même dans les deux styles. **Phase** en ajoute 50 environ.
+Latence : environ 110 ms, annoncée à l'hôte, la même dans les deux styles. **Phase** en ajoute 50 environ, **Grain** 4.
 
 Le limiteur lit les crêtes 85 ms avant de les juger : il sait donc si une autre crête arrive. S'il n'en vient aucune dans les 35 ms, l'attente avant le retour ne sert à rien et elle est supprimée. S'il n'en vient aucune dans les 80 ms et que la réduction a duré peu, le retour est celui choisi par **Release**. Plus la réduction a duré, plus le retour redevient le retour habituel : à partir de 125 ms environ, rien ne change.
 
@@ -104,6 +107,24 @@ Quand la réduction dure, l'attente avant le retour passe de 20 à 40 ms : c'est
 Un accord tempéré est un autre cas. La hauteur de ses crêtes monte et descend avec les battements entre les notes, sur une seconde ou plus. Suivre ces battements donne de la sonie, et fait respirer le gain avec l'accord. **Steady** choisit de ne pas les suivre. Accord de la majeur tenu, 3 dB au-dessus du plafond : résidus à moins de 10 Hz des notes à -30 dB avec Short, -44 dB avec Steady. Prix sur de vrais enregistrements à +4 dB : 0,1 à 1,4 LU de sonie en moins, le plus sur les tutti d'orchestre.
 
 Le banc de filtres est la partie coûteuse. Il ne tourne qu'autour d'une crête qui dépasse le plafond et tant qu'une bande est encore baissée, soit environ 5 secondes après une crête. Le reste du temps le limiteur ne fait que lire les crêtes.
+
+### Grain
+
+Une machine à bande simplifiée, placée après la remontée des passages faibles et avant **Phase**. **Original** reste l'entrée intacte, et **Delta** ne contient que ce que retire le limiteur. Les deux machines suivent des chiffres publiés :
+
+| | Vintage | Modern |
+|---|---|---|
+| Dans l'esprit de | un magnétophone à tubes du début des années 60 | un magnétophone à transistors de la fin des années 70 |
+| Troisième harmonique, crête à 320 nWb/m | 2 % : la limite donnée par le [manuel du Studer C37](https://worldradiohistory.com/Archive-Catalogs/Studer/Studer-C37-Op-Serv.pdf), bande comprise | 0,23 %, pour rester sous les 0,3 % à 370 nWb/m donnés [par Ampex pour l'ATR-100](https://stereonomono.blogspot.com/2017/03/ampex-atr-100-series.html) |
+| Réponse | +1 / -2 dB de 30 Hz à 15 kHz, les limites du même manuel | à 0,6 dB près de 35 Hz à 20 kHz, d'après une [courbe mesurée par Jack Endino](https://www.endino.com/graphs/) à 76 cm/s |
+| **Flutter** | ±0,075 %, du manuel | ±0,03 %, estimé |
+
+1. Une courbe de saturation donne les harmoniques et arrondit les crêtes. Elle est calculée sur un signal suréchantillonné 4 fois à 44,1 et 48 kHz (2 fois à 88,2 et 96 kHz), et seul ce qu'elle ajoute passe par ce chemin.
+2. Les aigus sont montés avant elle et redescendus après : ils saturent en premier, comme sur une bande.
+3. Un bruit de modulation accompagne la musique, 50 dB sous elle en Vintage, 56 en Modern. Dans le silence, il n'y a rien.
+4. La réponse de la machine, puis la variation de vitesse si **Flutter** est allumé.
+
+Ce sont des modèles, pas des copies : aucune machine n'a été mesurée pour ce plugin. Le niveau du bruit de modulation, la saturation précoce des aigus et la forme exacte des réponses à l'intérieur des limites sont des estimations. Le souffle, l'écho magnétique et la diaphonie n'y sont pas.
 
 ### Phase
 
@@ -160,6 +181,19 @@ La 0.18 ne jugeait ses impulsions que sur 43 ms : sur 5 ms, elles ressortaient, 
 | *Egmont*, *Le Roi de la montagne* | aucun filtre utile | | |
 
 Ces deux derniers enregistrements ont déjà été limités : leurs crêtes sont aplaties, un décalage ne peut que les relever. Le bruit ajouté baisse un peu en moyenne, de 0,5 dB (Gentle) et 1 dB (Full). Le filtre change les niveaux de moins de 0,02 dB au-dessus de 100 Hz, et de 0,07 dB au plus en dessous.
+
+**Grain**, sur quatre extraits (*Egmont*, *Le Roi de la montagne*, une variation Goldberg, un quatuor de Haydn) dont les crêtes sont vers -1 dBFS, sans limiteur. Part du temps où le modèle de masquage entend quelque chose, sur chaque extrait ; ce que perdent les crêtes ; ce qui bouge dans le timbre :
+
+| | Audible | Crêtes | Timbre |
+|---|---|---|---|
+| Vintage +6 | 0, 1, 4, 0 % | 1,4 à 2 dB | 0,4 dB |
+| Vintage +12 | 1, 2, 12, 0 % | 4 à 5 dB | 0,5 dB |
+| Vintage +18 | 27, 27, 48, 7 % | 8 à 9 dB | 0,8 dB |
+| Modern +12 | 0, 2, 4, 0 % | 0,2 à 0,8 dB | 0,2 dB |
+| Modern +18 | 0, 2, 5, 0 % | 2 à 3 dB | 0,2 dB |
+| Modern +24 | 15, 27, 27, 1 % | 5 à 7 dB | 0,5 dB |
+
+Ce que la bande prend sur les crêtes, le limiteur n'a plus à le prendre. Sur les mêmes extraits à Vintage +18 et Modern +24, ce que la saturation replie dans l'audible reste au moins 29 dB sous le seuil du même modèle (calcul à 4 fois la fréquence comparé à 16 fois). Ce modèle juge mal les variations de hauteur : **Flutter** n'y est pas compté.
 
 Zimtohrli est un modèle d'audition publié par Google. Ce sont des modèles et des mesures, pas une écoute, et aucun autre limiteur du commerce n'a été mesuré.
 
@@ -241,6 +275,8 @@ Dans la forme d'onde : molette pour zoomer, glisser pour se déplacer, double-cl
 **Suggest** : le plus grand gain pour lequel aucune crête ne dépasse le plafond de plus de 3 dB, et le fichier ne le dépasse pas plus de 0,5 % du temps. Plafond de -1 dBTP, ou -2 si le master devait être plus fort que -14 LUFS.
 
 **By loudness** : au lieu du gain, la sonie intégrée voulue. Le gain qui la donne est cherché en rendant et en mesurant.
+
+**Grain** : les deux machines décrites plus haut, avec leur niveau et **Flutter**. Après le rendu, la phrase du bas et le rapport donnent le niveau des crêtes sur la bande. Dans `oreades-render` : `--grain vintage` ou `--grain modern`, `--grain-level 12`, `--flutter`.
 
 **Phase** : le filtre décrit plus haut, trouvé pour chaque fichier au moment du rendu. La phrase en bas de la fenêtre et le rapport disent de combien il soulage le limiteur, ou qu'il n'a pas servi. Dans `oreades-render` : `--phase gentle` ou `--phase full`.
 

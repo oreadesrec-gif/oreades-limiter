@@ -648,6 +648,11 @@ LimiterEditor::LimiterEditor (LimiterProcessor& p)
              { "Takes each peak down with a short pulse shaped to hide under the music, and moves the level as little as it can. Where the music hides too little, a smooth gain takes a part of the work: Attack and Release are its times.",
                "Only the bands that make a peak are lowered. The rest keeps its level, and the balance between the frequencies moves with the peaks." }),
       styleLink (*p.state.getParameter ("style"), [this] (float v) { showStyle (juce::roundToInt (v)); }),
+      grain ({ "Off", "Vintage", "Modern" },
+             { "No tape: the music goes to the limiter as it is.",
+               "The music goes through a tape machine before the limiter. This one is in the manner of a tube recorder of the early sixties: it saturates early, softens the highs over 10 kHz and rounds the low end a little. Not transparent, by design. It changes the latency: do it while stopped.",
+               "In the manner of a transistor recorder of the late seventies: nearly flat, and clean until it is recorded hot. It changes the latency: do it while stopped." }),
+      grainLink (*p.state.getParameter ("grain"), [this] (float v) { grain.setIndex (juce::roundToInt (v)); showGrain(); }),
       phase ({ "Off", "Gentle", "Full" },
              { "Nothing is moved: what passes under the ceiling comes out as it came in, to the bit.",
                "Ahead of the clip and the limiter, a filter found for this piece moves some frequencies by a fraction of a millisecond, so that the peaks stand less high and the limiter has less to do. No level changes at any frequency. From 500 Hz up, no two frequencies move apart by more than 0.56 ms, the lowest average threshold of hearing in a published test (Liski et al., 2021). It changes the latency: do it while stopped.",
@@ -733,6 +738,16 @@ LimiterEditor::LimiterEditor (LimiterProcessor& p)
     fine (letGo, "release", "release", " ms", 0, 104, "How fast the level comes back after a peak. Short: the level stays up, and moves more often. Long: it moves less often, and stays down longer.");
     fine (spared, "msbias", "", "", -1, 80, "In Mid/Side, protects the mid or the side: at 100% the bands leave it alone and the other part takes the reduction. Double-click: neutral.");
 
+    fine (grainLevel, "grainlevel", "level", "", -1, 104, "How hot the tape is: how far over 320 nWb/m a peak at full scale is recorded. This makes most of the character. The figure on the right is where the peaks of this music really are.");
+    grainLevel.slider.textFromValueFunction = [] (double v) { return juce::String (v > 0.05 ? "level +" : "level ") + number ((float) v, 1) + " dB"; };
+    grainLevel.slider.updateText();
+    flutter.setButtonText ("Flutter");
+    flutter.setTooltip ("The speed of the tape drifts, as it did. It can be heard on held notes, the piano above all.");
+    flutterLink = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (processor.state, "flutter", flutter);
+    addChildComponent (flutter);
+    grain.onChange = [this] { grainLink.setValueAsCompleteGesture ((float) grain.index()); };
+    addChildComponent (grain);
+
     midSide.setButtonText ("Mid/Side");
     midSide.setTooltip ("The mid and the side of each band each lose their own share of a peak, instead of going down together. A peak made by the mid leaves the side untouched. No effect at 0% selectivity.");
     midSideLink = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (processor.state, "midside", midSide);
@@ -754,11 +769,15 @@ LimiterEditor::LimiterEditor (LimiterProcessor& p)
         showPhase();
     };
     addChildComponent (learnButton);
-    phaseStatus.setFont (font (13.5f, 400));
-    phaseStatus.setBorderSize ({ 0, 0, 0, 0 });
-    phaseStatus.setMinimumHorizontalScale (0.8f);
-    phaseStatus.setInterceptsMouseClicks (false, false);
-    addChildComponent (phaseStatus);
+    for (auto* l : { &grainStatus, &phaseStatus })
+    {
+        l->setFont (font (13.5f, 400));
+        l->setBorderSize ({ 0, 0, 0, 0 });
+        l->setMinimumHorizontalScale (0.8f);
+        l->setInterceptsMouseClicks (false, false);
+        addChildComponent (l);
+    }
+    grainLink.sendInitialUpdate();
     phaseLink.sendInitialUpdate();
     styleLink.sendInitialUpdate();
 
@@ -768,7 +787,9 @@ LimiterEditor::LimiterEditor (LimiterProcessor& p)
     int high = kUsual;
     if (auto* screen = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay()) high = juce::jlimit (kLeast, kUsual, screen->userArea.getHeight() - 140);
     const auto wanted = processor.windowSize.isOrigin() ? juce::Point<int> (1080, high) : processor.windowSize;
-    setSize (juce::jlimit (980, 2000, wanted.x), juce::jlimit (kLeast, 1300, wanted.y) + (processor.advanced ? kAdvanced : 0));
+    const int base = juce::jlimit (kLeast, 1300, wanted.y), whole = base + (processor.advanced ? kAdvanced : 0), fits = processor.advanced ? roomFor (whole) : whole;
+    given = whole - fits;
+    setSize (juce::jlimit (980, 2000, wanted.x), fits);
     showAdvanced (processor.advanced);
     startTimerHz (30);
 }
@@ -789,7 +810,13 @@ void LimiterEditor::setMorning (bool m)
     repaint();
 }
 
-/** The window grows by the height of the panel, so that the landscape keeps its size. */
+int LimiterEditor::roomFor (int height) const
+{
+    auto* screen = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay();
+    return screen == nullptr ? height : juce::jmin (height, juce::jmax (kLeast + kAdvanced, screen->userArea.getHeight() - 70));   // the window of the host around it
+}
+
+/** The window grows by the height of the panel, so that the landscape keeps its size, as far as the screen allows. */
 void LimiterEditor::showAdvanced (bool on)
 {
     const bool change = on != processor.advanced;
@@ -797,9 +824,11 @@ void LimiterEditor::showAdvanced (bool on)
     const int extra = on ? kAdvanced : 0;
     advancedButton.setButtonText (on ? "Close" : "Advanced");
     for (auto* c : std::initializer_list<juce::Component*> { &lift[0].slider, &lift[1].slider, &lift[2].slider, &lift[3].slider, &clip.slider, &softness.slider,
-                                                             &spared.slider, &attack.slider, &letGo.slider, &midSide, &releaseName, &release, &phase, &learnButton, &phaseStatus }) c->setVisible (on);
+                                                             &spared.slider, &attack.slider, &letGo.slider, &midSide, &releaseName, &release, &grain, &grainLevel.slider, &flutter, &grainStatus, &phase, &learnButton, &phaseStatus }) c->setVisible (on);
     showStyle (style.index());
-    const int height = getHeight() + (change ? (on ? kAdvanced : -kAdvanced) : 0);
+    int height = getHeight();
+    if (change && on) { const int whole = height + kAdvanced; height = roomFor (whole); given = whole - height; }
+    else if (change) { height += given - kAdvanced; given = 0; }
     setResizeLimits (980, kLeast + extra, 2000, 1300 + extra);
     setSize (getWidth(), height);
     resized();
@@ -866,7 +895,20 @@ void LimiterEditor::refresh()
     for (auto& l : lift) l.slider.setEnabled (raising);
     softness.slider.setEnabled (value ("clip") > 0.0f && value ("style") > 0.5f);
     spared.slider.setEnabled (value ("midside") > 0.5f && value ("style") > 0.5f);
-    if (processor.advanced) showPhase();
+    onTape = juce::jmax (juce::Decibels::gainToDecibels (processor.tape.takePeak(), -100.0f), onTape - 0.1f);   // three decibels a second
+    if (processor.advanced) { showGrain(); showPhase(); }
+}
+
+/** How hot the tape really is with this music. */
+void LimiterEditor::showGrain()
+{
+    const bool on = grain.index() > 0;
+    grainLevel.slider.setEnabled (on);
+    flutter.setEnabled (on);
+    grainStatus.setText (! on ? juce::String ("A tape machine ahead of the limiter.")
+                         : onTape < -40.0f ? juce::String ("The peaks on the tape are shown here.")
+                         : "peaks on the tape " + juce::String (onTape > 0.05f ? "+" : "") + number (onTape, 1) + " dB", juce::dontSendNotification);
+    grainStatus.setColour (juce::Label::textColourId, ground().dim);
 }
 
 /** Where the phase filter stands: to be learned, being learned, or what it does for this piece. */
@@ -908,9 +950,10 @@ void LimiterEditor::paint (juce::Graphics& g)
     g.fillAll (groundColour());
     if (! processor.advanced) return;
     g.setColour (ground().field);
-    g.fillRoundedRectangle (phaseCard.toFloat(), 10.0f);
+    for (const auto& c : { grainCard, phaseCard }) g.fillRoundedRectangle (c.toFloat(), 10.0f);
     g.setColour (ground().text);
     g.setFont (font (14.5f, 600));
+    g.drawText ("Grain", grainCard.withTrimmedLeft (kCardPad), juce::Justification::centredLeft);
     g.drawText ("Phase", phaseCard.withTrimmedLeft (kCardPad), juce::Justification::centredLeft);
     drawCard (g, cards[0], "1", "Raise quiet passages");
     drawCard (g, cards[1], "2", "Clip short peaks");
@@ -933,15 +976,27 @@ void LimiterEditor::resized()
 {
     constexpr int side = 28;
     auto r = getLocalBounds();
-    processor.windowSize = { getWidth(), getHeight() - (processor.advanced ? kAdvanced : 0) };
+    processor.windowSize = { getWidth(), getHeight() - (processor.advanced ? kAdvanced - given : 0) };
     const auto middle = [] (juce::Rectangle<int> a, int height) { return a.withSizeKeepingCentre (a.getWidth(), height); };
 
     if (processor.advanced)
     {
         auto panel = r.removeFromBottom (kAdvanced).reduced (side, 0).withTrimmedBottom (18);
         const int gap = 12, width = panel.getWidth() - 2 * gap;
+        grainCard = panel.removeFromTop (42);
+        panel.removeFromTop (gap);
         phaseCard = panel.removeFromTop (42);
         panel.removeFromTop (gap);
+        {
+            auto p = grainCard.reduced (kCardPad, 8).withTrimmedLeft (62);
+            grain.setBounds (p.removeFromLeft (226));
+            p.removeFromLeft (16);
+            grainStatus.setBounds (p.removeFromRight (228));
+            p.removeFromRight (16);
+            flutter.setBounds (p.removeFromRight (92));
+            p.removeFromRight (16);
+            grainLevel.slider.setBounds (p);
+        }
         {
             auto p = phaseCard.reduced (kCardPad, 8).withTrimmedLeft (62);
             phase.setBounds (p.removeFromLeft (226));

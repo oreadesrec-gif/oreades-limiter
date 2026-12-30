@@ -2,6 +2,7 @@
 #include "Engine.h"
 #include "Phase.h"
 #include "Loudness.h"
+#include "Tape.h"
 #include <chrono>
 #include <complex>
 #include <cstdio>
@@ -335,6 +336,184 @@ static void selectiveRates (float ceiling, std::initializer_list<double> rates)
 }
 
 /** No argument: everything. With one, a part only, to run them side by side. */
+/** The tape, ahead of the limiter: grain. */
+static void tape()
+{
+    const auto amplitude = [] (const std::vector<float>& x, double hz, double rate, size_t from, size_t count)   // of one frequency, through a window that shuts the others out
+    {
+        std::complex<double> sum; double whole = 0.0;
+        for (size_t i = 0; i < count; ++i)
+        {
+            const double u = 2.0 * kPi * ((double) i + 0.5) / (double) count, w = 0.35875 - 0.48829 * std::cos (u) + 0.14128 * std::cos (2.0 * u) - 0.01168 * std::cos (3.0 * u);
+            sum += w * (double) x[from + i] * std::polar (1.0, -2.0 * kPi * hz * (double) i / rate);
+            whole += w;
+        }
+        return 2.0 * std::abs (sum) / whole;
+    };
+    const auto linear = [] (double decibels) { return (float) std::pow (10.0, decibels / 20.0); };
+    for (double rate : { 44100.0, 48000.0, 96000.0, 192000.0 })
+    {
+        std::printf ("\n-- tape, %.1f kHz\n", rate / 1000.0);
+        const size_t half = (size_t) (0.5 * rate);
+        const auto play = [&] (Tape& t, Stereo x, int block = 512)
+        {
+            const int n = (int) x[0].size();
+            for (int i = 0; i < n; i += block) t.process (x[0].data() + i, x[1].data() + i, std::min (block, n - i));
+            return x;
+        };
+        const auto sine = [&] (double hz, double level, size_t count)
+        {
+            Stereo x;
+            for (size_t i = 0; i < count; ++i) for (auto& c : x) c.push_back ((float) (level * std::sin (2.0 * kPi * hz * (double) i / rate)));
+            return x;
+        };
+        Tape t;
+        t.prepare (rate);
+
+        // Its distortion, against what is published. The tone is at full scale, so the setting is the level on the tape.
+        const auto third = [&] (Tape::Machine m, double level, int harmonic)
+        {
+            t.set (m, linear (level), false); t.reset(); t.set (m, linear (level), false);
+            const auto y = play (t, sine (1000.0, 1.0, 3 * half));
+            return dB (amplitude (y[0], 1000.0 * harmonic, rate, half, 2 * half) / amplitude (y[0], 1000.0, rate, half, 2 * half));
+        };
+        const double v0 = third (Tape::vintage, 0.0, 3), v0second = third (Tape::vintage, 0.0, 2), m1 = third (Tape::modern, 1.3, 3), m9 = third (Tape::modern, 9.0, 3), m12 = third (Tape::modern, 12.5, 3);
+        std::printf ("      third harmonic: vintage %.1f dB at 320 nWb/m (second %.1f); modern %.1f, %.1f and %.1f dB at +1.3, +9 and +12.5\n", v0, v0second, m1, m9, m12);
+        check (std::abs (v0 + 34.0) < 1.0 && std::abs (v0second + 60.0) < 2.0, "vintage: 2% in all at 320 nWb/m, of which 0.1% from the tubes");
+        check (std::abs (m1 + 50.5) < 1.0 && std::abs (m9 + 40.0) < 2.5 && std::abs (m12 + 30.5) < 1.0, "modern: 0.3% at 370 nWb/m, about 1% at +9 dB, 3% at +12.5 dB");
+
+        // Its response, at a level where nothing bends.
+        for (auto m : { Tape::vintage, Tape::modern })
+        {
+            double low = 100.0, high = -100.0, latency = 0.0;
+            const double top = m == Tape::vintage ? 15000.0 : 20000.0, bottom = m == Tape::vintage ? 30.0 : 35.0;
+            for (double hz = bottom; hz <= top * 1.0001; hz *= std::pow (top / bottom, 1.0 / 14.0))
+            {
+                t.set (m, linear (-30.0), false); t.reset(); t.set (m, linear (-30.0), false);
+                const auto y = play (t, sine (hz, 0.5, 3 * half));
+                const double g = dB (amplitude (y[0], hz, rate, half, 2 * half) / 0.5);
+                low = std::min (low, g); high = std::max (high, g);
+            }
+            {   // the delay it tells, on a click
+                Stereo click;
+                for (auto& c : click) c.assign (half, 0.0f);
+                click[0][100] = click[1][100] = 0.5f;
+                t.reset(); t.set (m, 1.0f, false);
+                const auto y = play (t, click);
+                latency = (double) (std::max_element (y[0].begin(), y[0].end()) - y[0].begin()) - 100.0;
+            }
+            std::printf ("      %s: %+.2f to %+.2f dB, %.0f samples late (says %d)\n", m == Tape::vintage ? "vintage, 30 Hz to 15 kHz" : "modern, 35 Hz to 20 kHz", low, high, latency, t.latency());
+            check (m == Tape::vintage ? low > -2.3 && high < 1.2 && high > 0.7 : low > -0.9 && high < 0.6, "the response is that of the machine");
+            check (std::abs (latency - t.latency()) <= 1.0, "and the delay the one it tells");
+        }
+
+        // A high note recorded hot: what is over the rate must not fold back among the notes.
+        {
+            t.reset(); t.set (Tape::vintage, linear (3.0), false);
+            const double hz = 9000.0;
+            const auto y = play (t, sine (hz, 1.0, 3 * half));
+            const double whole = amplitude (y[0], hz, rate, half, 2 * half);
+            double worst = -200.0, where = 0.0;
+            for (int h = 2; h < 40; ++h)
+            {
+                double f = std::fmod (h * hz, rate);
+                if (f > 0.5 * rate) f = rate - f;
+                bool own = f < 200.0;
+                for (int k = 1; k * hz < 0.5 * rate; ++k) own |= std::abs (f - k * hz) < 300.0;
+                if (own || h * hz < 0.5 * rate) continue;
+                const double a = dB (amplitude (y[0], f, rate, half, 2 * half) / whole);
+                if (a > worst) { worst = a; where = f; }
+            }
+            std::printf ("      9 kHz at +3 dB: the highest tone folded back is at %.1f dB (%.0f Hz)\n", worst, where);
+            check (worst < -80.0, "what is over the rate does not fold back");   // the noise that rides on the note is about there
+        }
+
+        // However hot, it levels off and never folds.
+        {
+            bool rises = true; double last = 0.0, highest = 0.0;
+            for (double level = -10.0; level <= 30.0; level += 5.0)
+            {
+                t.reset(); t.set (Tape::vintage, linear (level), false);
+                const auto y = play (t, sine (300.0, 1.0, half));
+                double top = 0.0;
+                for (size_t i = half / 2; i < half; ++i) top = std::max (top, (double) std::abs (y[0][i]));
+                top *= linear (level);
+                rises &= top > 0.99 * last && std::isfinite (top);   // the noise that rides on it moves the top a little
+                last = highest = top;
+            }
+            for (auto m : { Tape::vintage, Tape::modern }) for (float x = 0.0f; x < 200.0f; x += 0.05f) rises &= Tape::curve (m, x + 0.05f) > Tape::curve (m, x) - 1.0e-5f && Tape::curve (m, -x) == -Tape::curve (m, x);
+            std::printf ("      at +30 dB the tape gives %+.1f dB\n", dB (highest));
+            check (rises, "the louder it is recorded, the louder it plays, up to where it levels off");
+        }
+
+        // The noise rides on the music: none in a silence. And blocks of any size give the same thing.
+        {
+            std::mt19937 rng (3);
+            std::uniform_real_distribution<float> any (-0.5f, 0.5f);
+            Stereo x;
+            for (size_t i = 0; i < half; ++i) for (auto& c : x) c.push_back (i < half / 2 ? any (rng) : 0.0f);
+            t.reset(); t.set (Tape::vintage, linear (12.0), true);
+            const auto one = play (t, x, 512);
+            t.reset(); t.set (Tape::vintage, linear (12.0), true);
+            const auto two = play (t, x, 77);
+            check (one == two, "the same whatever the size of the blocks");
+            t.reset(); t.set (Tape::vintage, linear (12.0), true);
+            Stereo none; for (auto& c : none) c.assign (half, 0.0f);
+            check (play (t, none) == none, "a silence stays a silence, to the bit");
+            t.reset(); t.set (Tape::modern, linear (-20.0), false);
+            const auto y = play (t, sine (1000.0, 0.5, 5 * half));
+            const double a = amplitude (y[0], 1000.0, rate, half, 4 * half);
+            double power = 0.0; std::complex<double> phase;
+            for (size_t i = half; i < 5 * half; ++i) phase += (double) y[0][i] * std::polar (1.0, -2.0 * kPi * 1000.0 * (double) i / rate);
+            const double angle = std::arg (phase);
+            for (size_t i = half; i < 5 * half; ++i) { const double e = y[0][i] - a * std::cos (2.0 * kPi * 1000.0 * (double) i / rate + angle); power += e * e; }
+            const double riding = 10.0 * std::log10 (power / (double) (4 * half) / (0.5 * a * a));
+            std::printf ("      modern: the noise that rides on a note is %.1f dB under it\n", -riding);
+            check (std::abs (riding + 56.0) < 1.5, "at the level of the data sheet");
+        }
+
+        // Flutter: a speed that moves by what it says; and from one machine to the other without a jump.
+        {
+            t.reset(); t.set (Tape::vintage, linear (-30.0), true);
+            const size_t count = 20 * half;
+            const auto y = play (t, sine (3000.0, 0.5, count));
+            std::vector<double> speeds; double before = 0.0; bool first = true;
+            const size_t span = (size_t) (0.004 * rate);
+            for (size_t i = half; i + span < count; i += span)
+            {
+                std::complex<double> sum;
+                for (size_t k = 0; k < span; ++k) sum += (double) y[0][i + k] * std::polar (1.0, -2.0 * kPi * 3000.0 * (double) (i + k) / rate);
+                const double angle = std::arg (sum);
+                if (! first) speeds.push_back (std::abs (std::remainder (angle - before, 2.0 * kPi)) / (2.0 * kPi * 3000.0 * (double) span / rate));
+                before = angle; first = false;
+            }
+            std::sort (speeds.begin(), speeds.end());
+            const double passed = 100.0 * speeds[speeds.size() * 95 / 100];
+            std::printf ("      vintage, flutter: within %.3f%% nineteen times out of twenty\n", passed);
+            check (passed > 0.045 && passed < 0.09, "the flutter is that of the manual");
+
+            t.reset(); t.set (Tape::vintage, 1.0f, false);
+            auto note = sine (440.0, 0.5, 2 * half);
+            for (size_t i = 0; i < 2 * half; i += 256)
+            {
+                t.set (i > half ? Tape::modern : Tape::vintage, i > half / 2 ? 2.0f : 1.0f, i > half * 3 / 2);
+                t.process (note[0].data() + i, note[1].data() + i, (int) std::min<size_t> (256, 2 * half - i));
+            }
+            double step = 0.0;
+            for (size_t i = half / 4; i + 1 < 2 * half; ++i) step = std::max (step, (double) std::abs (note[0][i + 1] - note[0][i]));
+            std::printf ("      changes: the steepest step is %.2f times that of the note\n", step / (0.5 * 2.0 * kPi * 440.0 / rate));
+            check (step < 1.1 * 0.5 * 2.0 * kPi * 440.0 / rate, "machine, level and flutter change without a jump");
+            check (t.takePeak() > 0.99f && t.takePeak() == 0.0f, "and it says how hot the tape is");
+        }
+        {
+            const auto begin = std::chrono::steady_clock::now();
+            t.reset(); t.set (Tape::vintage, 4.0f, true);
+            play (t, sine (500.0, 0.5, 10 * half));
+            std::printf ("      %.0f times real time\n", 5.0 / std::chrono::duration<double> (std::chrono::steady_clock::now() - begin).count());
+        }
+    }
+}
+
 int main (int argc, char** argv)
 {
     const float ceiling = std::pow (10.0f, -1.0f / 20.0f);
@@ -343,6 +522,7 @@ int main (int argc, char** argv)
     if (part.empty() || part == "transparent") transparentStyle (ceiling);
     if (part.empty() || part == "low-rates") selectiveRates (ceiling, { 44100.0, 48000.0 });
     if (part.empty() || part == "high-rates") selectiveRates (ceiling, { 96000.0, 192000.0 });
+    if (part.empty() || part == "tape") tape();
     if (! part.empty() && part != "rest") return end();
 
     const double sr = 48000.0;

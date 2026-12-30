@@ -1055,7 +1055,7 @@ FileComponent::FileComponent (bool withAudio) : audioWanted (withAudio)
           [] (double v) { return std::abs (v) < 0.5 ? juce::String ("Neutral") : juce::String (v > 0.0 ? "Side " : "Mid ") + juce::String (juce::roundToInt (std::abs (v))) + "%"; });
     fine (range, 6.0, 30.0, 20.0, 104, "The loudness range (EBU Tech 3342) the master must stay within. The whole file is read first, then a slow gain ride is applied before the limiter, and the result is measured.",
           [] (double v) { return "within " + juce::String (juce::roundToInt (v)) + " LU"; });
-    for (auto* l : { &releaseName, &selectivityName, &smoothnessName, &phaseName })
+    for (auto* l : { &releaseName, &selectivityName, &smoothnessName, &phaseName, &grainName })
     {
         l->setFont (font (13.5f, 500));
         l->setBorderSize ({ 0, 0, 0, 0 });
@@ -1068,6 +1068,15 @@ FileComponent::FileComponent (bool withAudio) : audioWanted (withAudio)
     phaseName.setText ("Phase", juce::dontSendNotification);
     phase.onChange = [this] { settingsChanged(); };
     addAndMakeVisible (phase);
+    grainName.setText ("Grain", juce::dontSendNotification);
+    grain.onChange = [this] { settingsChanged(); };
+    addAndMakeVisible (grain);
+    fine (grainLevel, 0.0, 30.0, 12.0, 66, "How hot the tape is: how far over 320 nWb/m a peak at full scale is recorded. This makes most of the character.",
+          [] (double v) { return juce::String (v > 0.05 ? "+" : "") + number ((float) v) + " dB"; });
+    grainLevel.setRange (0.0, 30.0, 0.5);
+    grainLevel.updateText();
+    flutter.setButtonText ("Flutter");
+    flutter.setTooltip ("The speed of the tape drifts, as it did. It can be heard on held notes, the piano above all.");
     selectivityName.setText ("Selectivity", juce::dontSendNotification);
     releaseName.setText ("Release", juce::dontSendNotification);
     release.setIndex (1);
@@ -1106,7 +1115,7 @@ FileComponent::FileComponent (bool withAudio) : audioWanted (withAudio)
     }
     liftOn.setButtonText ("Raise quiet passages");
     liftOn.setTooltip ("A slow gain ahead of the limiter that raises the quiet passages and leaves the loud ones untouched. What is quiet, and what is only the room, are two levels to drag on the loudness.");
-    for (auto* b : { &midSide, &rangeOn, &liftOn })
+    for (auto* b : { &midSide, &rangeOn, &liftOn, &flutter })
     {
         b->onClick = [this] { settingsChanged(); };
         addAndMakeVisible (b);
@@ -1226,6 +1235,9 @@ Settings FileComponent::settings() const
     s.smoothness = smoothness.getValue();
     s.attack = attack.getValue();
     s.release = letGo.getValue();
+    s.grain = grain.index();
+    s.grainLevel = grainLevel.getValue();
+    s.flutter = flutter.getToggleState();
     s.phase = phase.index();
     s.selectivity = selectivity.getValue();
     s.softness = softness.getValue();
@@ -1311,7 +1323,10 @@ void FileComponent::settingsChanged()
     list.setSelective (bands);
     for (auto* c : std::initializer_list<juce::Component*> { &smoothness, &smoothnessName, &attack, &letGo }) c->setVisible (! bands);
     for (auto* c : std::initializer_list<juce::Component*> { &selectivity, &selectivityName, &release, &releaseName, &midSide, &spared, &softness }) c->setVisible (bands);
-    if (bands != laidForBands) { laidForBands = bands; resized(); }
+    const bool taped = s.grain != limiter::Tape::off;
+    grainLevel.setVisible (taped);
+    flutter.setVisible (taped);
+    if (bands != laidForBands || taped != laidForTape) { laidForBands = bands; laidForTape = taped; resized(); }
     range.setEnabled (rangeOn.getToggleState());
     rangeFrom.setEnabled (rangeOn.getToggleState());
     rangeFrom.setAlpha (rangeOn.getToggleState() ? 1.0f : 0.4f);
@@ -1355,8 +1370,8 @@ void FileComponent::showFigures()
     {
         const auto s = settings();
         const auto e = offline::estimate (*a, s.gain, s.ceiling, &planned);
-        if (e.peaks == 0) text = "At this gain nothing passes the ceiling: the master would be the file" + juce::String (std::abs (s.gain) > 0.05 || ! planned.gain.empty() ? " with its gain" : ", bit for bit") + ".";
-        else text << "At this gain: " << e.peaks << (e.peaks == 1 ? " peak" : " peaks") << " over the ceiling, " << duration (e.seconds) << " in all, the longest "
+        if (e.peaks == 0) text = "At this gain nothing passes the ceiling: the master would be the file" + juce::String (s.grain != limiter::Tape::off ? " with its grain" : std::abs (s.gain) > 0.05 || ! planned.gain.empty() ? " with its gain" : ", bit for bit") + ".";
+        else text << "At this gain: " << e.peaks << (e.peaks == 1 ? " peak" : " peaks") << (s.grain != limiter::Tape::off ? " over the ceiling before the tape, " : " over the ceiling, ") << duration (e.seconds) << " in all, the longest "
                   << duration (e.longest) << ", the highest " << juce::String (e.highest, 1) << " dB over.";
     }
     else if (a != nullptr) text = "The gain will be found when you press Process.";
@@ -1802,6 +1817,12 @@ void FileComponent::poll()
             text = (least >= 1.0 ? juce::String ("Phase filter: nothing to gain here, none was used. ")
                                  : "Phase filter: the peaks press " + (less (least) == less (most) ? less (least) : less (most) + " to " + less (least)) + "% less on the ceiling. ") + text;
         }
+        if (done->settings.grain != limiter::Tape::off)
+        {
+            double hottest = -100.0;
+            for (const auto& it : items) hottest = juce::jmax (hottest, it.result->onTape);
+            text = "Peaks on the tape: " + juce::String (hottest > 0.05 ? "+" : "") + number ((float) hottest, 1) + " dB. " + text;
+        }
         if (! inRange) text = "The loudness range target is NOT reached: gain moves this slow cannot do it on " + juce::String (items.size() == 1 ? "this file." : "every file.");
         status.setText (text, juce::dontSendNotification);
         if (moved) settingsChanged();   // the masters are there, but no longer what the window shows
@@ -1814,7 +1835,7 @@ std::vector<std::pair<const char*, const juce::Slider*>> FileComponent::sliders(
 {
     return { { "gain", &gainKnob.slider }, { "clip", &clip }, { "ceiling", &ceiling }, { "smoothness", &smoothness }, { "attackMs", &attack }, { "releaseMs", &letGo }, { "selectivity", &selectivity }, { "loudness", &target.slider },
              { "softness", &softness }, { "protect", &spared }, { "range", &range }, { "lift", &lift[0] }, { "liftBelow", &lift[1] }, { "liftStrength", &lift[2] },
-             { "liftFloor", &lift[3] }, { "liftTime", &lift[4] } };
+             { "liftFloor", &lift[3] }, { "liftTime", &lift[4] }, { "grainLevel", &grainLevel } };
 }
 
 /** Everything a master depends on. `from`: the folder of the project, so that both can be moved together. */
@@ -1831,6 +1852,8 @@ std::unique_ptr<juce::XmlElement> FileComponent::state (const juce::File& from) 
     set->setAttribute ("rangeFrom", rangeFrom.index());
     set->setAttribute ("style", style.index());
     set->setAttribute ("release", release.index());
+    set->setAttribute ("grain", grain.index());
+    set->setAttribute ("flutter", flutter.getToggleState());
     set->setAttribute ("phase", phase.index());
     set->setAttribute ("midSide", midSide.getToggleState());
     auto* out = xml->createNewChildElement ("output");
@@ -1859,6 +1882,8 @@ void FileComponent::restore (const juce::XmlElement& xml)
         rangeFrom.setIndex (juce::jlimit (0, 2, set->getIntAttribute ("rangeFrom")));
         style.setIndex (juce::jlimit (0, 1, set->getIntAttribute ("style")));   // a project from before the transparent style opens in it
         release.setIndex (juce::jlimit (0, 2, set->getIntAttribute ("release", 1)));
+        grain.setIndex (juce::jlimit (0, 2, set->getIntAttribute ("grain")));
+        flutter.setToggleState (set->getBoolAttribute ("flutter"), juce::dontSendNotification);
         phase.setIndex (juce::jlimit (0, 2, set->getIntAttribute ("phase")));
         midSide.setToggleState (set->getBoolAttribute ("midSide"), juce::dontSendNotification);
     }
@@ -2179,16 +2204,34 @@ void FileComponent::resized()
         auto a = cards[1].reduced (12, 10);
         gainBy.setBounds (a.removeFromTop (26));
         a.removeFromTop (6);
-        const int rows = style.index() == limiter::Engine::selective ? 78 : 52;   // the softness is for that style alone
+        const bool taped = grain.index() > 0;
+        const bool bands = style.index() == limiter::Engine::selective;   // the softness is for that style alone
+        const int least = 80 + (taped ? 26 : 0);
+        const bool beside = bands && a.getHeight() - least - 26 < 84;     // and beside the clip when room is short
+        const int rows = least + (bands && ! beside ? 26 : 0);
         gainKnob.setBounds (a.removeFromTop (juce::jmin (90, a.getHeight() - rows - 2)).reduced (2, 0));
         a.removeFromTop (juce::jlimit (2, 14, a.getHeight() - rows));
         auto first = a.removeFromTop (25);
+        grainName.setBounds (first.removeFromLeft (62));
+        grain.setBounds (first);
+        a.removeFromTop (3);
+        if (taped)
+        {
+            first = a.removeFromTop (24);
+            a.removeFromTop (2);
+            flutter.setBounds (first.removeFromRight (92));
+            first.removeFromRight (6);
+            grainLevel.setBounds (first);
+        }
+        first = a.removeFromTop (25);
         phaseName.setBounds (first.removeFromLeft (62));
         phase.setBounds (first);
         a.removeFromTop (3);
-        clip.setBounds (a.removeFromTop (24));
+        first = a.removeFromTop (24);
         a.removeFromTop (2);
-        softness.setBounds (a.removeFromTop (24));
+        for (auto* c : { &clip, &softness }) c->setTextBoxStyle (juce::Slider::TextBoxRight, false, beside ? 82 : 104, 24);
+        softness.setBounds (beside ? first.removeFromRight (first.getWidth() / 2) : a.removeFromTop (24));
+        clip.setBounds (first);
         target.setBounds (gainKnob.getBounds());
         suggestButton.setBounds (gainKnob.getBounds().removeFromTop (28).removeFromRight (84));
         suggestButton.toFront (false);

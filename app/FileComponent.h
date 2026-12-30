@@ -218,6 +218,7 @@ public:
 
     void setBits (int b) { bits = b; settingsChanged(); }
     void setPhase (int strength) { phase.setIndex (strength); settingsChanged(); }   // a PhaseShape::Strength
+    void setGrain (int machine, double level = 12.0) { grain.setIndex (machine); grainLevel.setValue (level, juce::dontSendNotification); settingsChanged(); }   // a Tape::Machine
     void setFolder (const juce::File& f) { folder = f; settingsChanged(); }
     void setWritesDelta (bool d) { wantDelta = d; settingsChanged(); }
     bool busy() const noexcept { return job != nullptr; }
@@ -318,7 +319,13 @@ private:
                        "The integrated loudness is set, all the files taken together. The one gain that gives it is found by rendering and measuring; the levels between the tracks stay as they are." } };
     bool byLoudness() const noexcept { return gainBy.index() == 1; }
     juce::Slider softness, spared, range;
-    juce::Label releaseName, selectivityName, smoothnessName, phaseName;
+    juce::Label releaseName, selectivityName, smoothnessName, phaseName, grainName;
+    juce::Slider grainLevel;
+    juce::ToggleButton flutter;
+    Choices grain { { "Off", "Vintage", "Modern" },
+                    { "No tape: the music goes to the limiter as it is.",
+                      "The music goes through a tape machine before the limiter. This one is in the manner of a tube recorder of the early sixties: it saturates early, softens the highs over 10 kHz and rounds the low end a little. Not transparent, by design.",
+                      "In the manner of a transistor recorder of the late seventies: nearly flat, and clean until it is recorded hot." } };
     Choices phase { { "Off", "Gentle", "Full" },
                     { "Nothing is moved: what passes under the ceiling comes out as it is in the file, to the bit when the gain is 0.",
                       "Before the limiter, a filter found for each file moves some frequencies by a fraction of a millisecond, so that the peaks stand less high and the limiter has less to do. No level changes at any frequency. From 500 Hz up, no two frequencies move apart by more than 0.56 ms, the lowest average threshold of hearing in a published test (Liski et al., 2021).",
@@ -327,7 +334,7 @@ private:
                     { "Takes each peak down with a short pulse shaped to hide under the music, and moves the level as little as it can. Where the music hides too little, a smooth gain takes a part of the work: Attack and Release are its times.",
                       "Only the bands that make a peak are lowered. The rest keeps its level, and the balance between the frequencies moves with the peaks." } };
     juce::ToggleButton midSide, rangeOn, liftOn;
-    bool laidForBands = false;
+    bool laidForBands = false, laidForTape = false;
     std::array<juce::Slider, 5> lift;             // most, under, strength, room, time
     Choices release { { "Steady", "Short", "Fitted" },
                       { "Holds the gain for as long as the sound is held, so that it does not breathe with the beats of a chord (organ, strings, choir). The steadiest, and the least loud: on a dense passage it takes about 1 to 1.5 LU more.",

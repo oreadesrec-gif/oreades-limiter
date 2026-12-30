@@ -5,6 +5,7 @@
 #include "Phase.h"
 #include "PhaseLearner.h"
 #include "Rider.h"
+#include "Tape.h"
 #include "Trace.h"
 
 class LimiterProcessor : public juce::AudioProcessor, private juce::AudioProcessorValueTreeState::Listener, private juce::AsyncUpdater
@@ -17,7 +18,7 @@ public:
 
     void prepareToPlay (double, int) override;
     void releaseResources() override {}
-    void reset() override { engine.reset(); rider.reset(); phase.reset(); for (auto& r : rawDelay) r.clear(); }
+    void reset() override { engine.reset(); rider.reset(); tape.reset(); phase.reset(); for (auto& r : rawDelay) r.clear(); }
     bool isBusesLayoutSupported (const BusesLayout&) const override;
     void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
 
@@ -43,6 +44,7 @@ public:
     juce::AudioProcessorValueTreeState state;
     limiter::Engine engine;
     limiter::Rider rider;           // raises the quiet passages, ahead of the limiter
+    limiter::Tape tape;             // grain, for those who want some: a tape machine ahead of the limiter
     limiter::Loudness loudness;
     limiter::Trace trace;           // what the limiter and the clip took, moment by moment
     limiter::LoudnessMatch match;   // the master next to what enters the limiter
@@ -69,7 +71,7 @@ public:
     void loadPreset (const juce::File&);
     bool savePreset (const juce::File&) const;
 
-    /** What comes before the limiter, the rider and the phase filter: switches it as the settings
+    /** What comes before the limiter, the rider, the tape and the phase filter: switches it as the settings
         say, and tells the host the new latency. Message thread, or while nothing plays. */
     void applyAhead();
 
@@ -82,7 +84,8 @@ public:
     bool riding() const noexcept { return riderOn; }
 
 private:
-    std::atomic<float> *gain, *ceiling, *style, *smoothness, *attack, *release, *selectivity, *clip, *clipSoftness, *midSide, *midSideBias, *returnStyle, *phaseStrength, *liftOn, *liftMost, *liftBelow, *liftStrength, *liftFloor, *liftAhead, *bypass;
+    std::atomic<float> *gain, *ceiling, *style, *smoothness, *attack, *release, *selectivity, *clip, *clipSoftness, *midSide, *midSideBias, *returnStyle, *phaseStrength, *grain, *grainLevel, *flutter, *liftOn, *liftMost, *liftBelow, *liftStrength, *liftFloor, *liftAhead, *bypass;
+    void setTape() noexcept;
     void setParameter (const juce::String& id, float value);
     juce::ValueTree other;
     void parameterChanged (const juce::String&, float) override { triggerAsyncUpdate(); }
@@ -91,9 +94,9 @@ private:
     limiter::PhaseFilter phase;
     limiter::PhaseShape phaseShape;  // the one in use
     std::atomic<bool> phaseOn { false };
-    std::atomic<bool> riderOn { false };
+    std::atomic<bool> riderOn { false }, tapeOn { false };
     float riderAhead = 0.0f;
-    limiter::Ring rawDelay[2];      // the input without the ride and the phase filter, brought to the output of the limiter
+    limiter::Ring rawDelay[2];      // the input without the ride, the tape and the phase filter, brought to the output of the limiter
     int rawPos = 0;
     juce::AudioBuffer<float> raw;
     float masterTrim = 1.0f, originalTrim = 1.0f;

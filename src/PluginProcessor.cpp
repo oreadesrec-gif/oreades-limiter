@@ -49,6 +49,12 @@ juce::AudioProcessorValueTreeState::ParameterLayout makeParameters()
     layout.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { "return", 1 }, "Selective Release",
                                                               juce::StringArray { "Steady", "Short", "Fitted" }, 1));
     layout.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { "phase", 1 }, "Phase", juce::StringArray { "Off", "Gentle", "Full" }, 0, juce::AudioParameterChoiceAttributes().withAutomatable (false)));
+    const auto over = juce::AudioParameterFloatAttributes()
+        .withStringFromValueFunction ([] (float v, int) { return juce::String (v > 0.05f ? "+" : "") + text (v, 1) + " dB"; })
+        .withValueFromStringFunction (parse);
+    layout.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { "grain", 1 }, "Grain", juce::StringArray { "Off", "Vintage", "Modern" }, 0, juce::AudioParameterChoiceAttributes().withAutomatable (false)));
+    layout.add (std::make_unique<Float> (juce::ParameterID { "grainlevel", 1 }, "Tape Level", juce::NormalisableRange<float> (0.0f, 30.0f, 0.5f), 12.0f, over));
+    layout.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { "flutter", 1 }, "Flutter", false));
     const auto lufs = juce::AudioParameterFloatAttributes()
         .withStringFromValueFunction ([] (float v, int) { return text (v, 0) + " LUFS"; })
         .withValueFromStringFunction (parse);
@@ -74,11 +80,12 @@ LimiterProcessor::LimiterProcessor()
       style (state.getRawParameterValue ("style")), smoothness (state.getRawParameterValue ("smooth")), attack (state.getRawParameterValue ("attack")), release (state.getRawParameterValue ("release")), selectivity (state.getRawParameterValue ("selectivity")), clip (state.getRawParameterValue ("clip")),
       clipSoftness (state.getRawParameterValue ("clipsoft")), midSide (state.getRawParameterValue ("midside")),
       midSideBias (state.getRawParameterValue ("msbias")), returnStyle (state.getRawParameterValue ("return")), phaseStrength (state.getRawParameterValue ("phase")),
+      grain (state.getRawParameterValue ("grain")), grainLevel (state.getRawParameterValue ("grainlevel")), flutter (state.getRawParameterValue ("flutter")),
       liftOn (state.getRawParameterValue ("lift")), liftMost (state.getRawParameterValue ("liftmax")), liftBelow (state.getRawParameterValue ("liftbelow")),
       liftStrength (state.getRawParameterValue ("liftstrength")), liftFloor (state.getRawParameterValue ("liftfloor")), liftAhead (state.getRawParameterValue ("liftahead")),
       bypass (state.getRawParameterValue ("bypass"))
 {
-    for (const auto* id : { "lift", "liftahead", "phase" }) state.addParameterListener (id, this);
+    for (const auto* id : { "lift", "liftahead", "phase", "grain" }) state.addParameterListener (id, this);
     learner.onFound = [this] { learned = true; triggerAsyncUpdate(); };
 }
 
@@ -104,10 +111,12 @@ void LimiterProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     trace.prepare (sampleRate);
     work.setSize (2, size);
     raw.setSize (2, size);
+    tape.prepare (sampleRate);
+    tapeOn = false;
     phase.prepare (sampleRate);
     phaseOn = false;
     learner.prepare (sampleRate);
-    for (auto& r : rawDelay) r.prepare (engine.latency() + phase.latency() + 8);
+    for (auto& r : rawDelay) r.prepare (engine.latency() + tape.latency() + phase.latency() + 8);
     rawPos = 0;
     riderAhead = 0.0f;      // the rate may have changed: ready it again
     applyAhead();
@@ -117,7 +126,12 @@ LimiterProcessor::~LimiterProcessor()
 {
     learner.cancel();
     cancelPendingUpdate();
-    for (const auto* id : { "lift", "liftahead", "phase" }) state.removeParameterListener (id, this);
+    for (const auto* id : { "lift", "liftahead", "phase", "grain" }) state.removeParameterListener (id, this);
+}
+
+void LimiterProcessor::setTape() noexcept
+{
+    tape.set ((limiter::Tape::Machine) juce::roundToInt (grain->load()), juce::Decibels::decibelsToGain (grainLevel->load()), flutter->load() > 0.5f);
 }
 
 void LimiterProcessor::applyAhead()
@@ -125,6 +139,7 @@ void LimiterProcessor::applyAhead()
     if (getSampleRate() <= 0.0 || engine.latency() <= 0) return;   // not playing yet
     const bool on = liftOn->load() > 0.5f;
     const float ahead = liftAhead->load();
+    const bool taped = grain->load() > 0.5f, startTape = taped && ! tapeOn;
     const int strength = juce::roundToInt (phaseStrength->load());
     const auto shape = strength > 0 ? phaseFound (strength).shape : limiter::PhaseShape();
     const bool filtered = strength > 0, start = filtered && ! phaseOn, change = start || (filtered && ! (shape == phaseShape));
@@ -132,20 +147,22 @@ void LimiterProcessor::applyAhead()
     if (change) response = limiter::PhaseFilter::design (shape, getSampleRate());
     {
         const juce::ScopedLock hold (getCallbackLock());
-        if ((on && (! riderOn || std::abs (ahead - riderAhead) > 0.01f)) || start)
+        if ((on && (! riderOn || std::abs (ahead - riderAhead) > 0.01f)) || start || startTape)
         {
             if (on) rider.prepare (getSampleRate(), ahead);
             for (auto& r : rawDelay) r.clear();
             engine.reset();
             if (on) riderAhead = ahead;
         }
+        if (startTape) { setTape(); tape.reset(); setTape(); }   // at its settings from the first sample
+        tapeOn = taped;
         if (change) phase.set (response);   // faded to, if it was already at work
         if (start) phase.reset();
         phaseShape = shape;
         phaseOn = filtered;
         riderOn = on;
     }
-    setLatencySamples (engine.latency() + (on ? rider.latency() : 0) + (filtered ? phase.latency() : 0));
+    setLatencySamples (engine.latency() + (on ? rider.latency() : 0) + (taped ? tape.latency() : 0) + (filtered ? phase.latency() : 0));
 }
 
 void LimiterProcessor::handleAsyncUpdate()
@@ -213,15 +230,13 @@ void LimiterProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
         if (ridden)
             rider.process (work.getWritePointer (0), work.getWritePointer (1), raw.getWritePointer (0), raw.getWritePointer (1), n,
                            { liftMost->load(), liftBelow->load(), liftStrength->load() * 0.01f, liftFloor->load() });
+        const bool taped = tapeOn, filtered = phaseOn;
+        if (! ridden && (taped || filtered)) for (int c = 0; c < 2; ++c) raw.copyFrom (c, 0, work, c, 0, n);
+        if (taped) { setTape(); tape.process (work.getWritePointer (0), work.getWritePointer (1), n); }
         learner.push (work.getReadPointer (0), work.getReadPointer (1), n, juce::Decibels::decibelsToGain (ceiling->load()) / driven, offline);
-        const bool filtered = phaseOn;
-        if (filtered)
-        {
-            if (! ridden) for (int c = 0; c < 2; ++c) raw.copyFrom (c, 0, work, c, 0, n);
-            phase.process (work.getWritePointer (0), work.getWritePointer (1), n);
-        }
+        if (filtered) phase.process (work.getWritePointer (0), work.getWritePointer (1), n);
         auto result = engine.process (work.getWritePointer (0), work.getWritePointer (1), n);
-        if (ridden || filtered)   // the original is the input, not the input once raised or filtered
+        if (ridden || taped || filtered)   // the original is the input, not the input once raised, recorded or filtered
         {
             for (int i = 0; i < n; ++i)
             {
@@ -229,7 +244,7 @@ void LimiterProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
                 for (int c = 0; c < 2; ++c)
                 {
                     rawDelay[c].write (rawPos, raw.getSample (c, i));
-                    raw.setSample (c, i, *rawDelay[c].at (rawPos, engine.latency() + (filtered ? phase.latency() : 0)));
+                    raw.setSample (c, i, *rawDelay[c].at (rawPos, engine.latency() + (taped ? tape.latency() : 0) + (filtered ? phase.latency() : 0)));
                 }
             }
             for (int c = 0; c < 2; ++c) result.original[c] = raw.getReadPointer (c);
@@ -360,16 +375,18 @@ void LimiterProcessor::switchSlot()
 //==============================================================================
 namespace
 {
-const char* const kCharacter[] { "style", "smooth", "attack", "release", "clip", "clipsoft", "selectivity", "midside", "msbias", "return", "lift", "liftmax", "liftstrength", "liftahead" };
-struct Factory { const char* name; float values[14]; };
+const char* const kCharacter[] { "style", "smooth", "attack", "release", "clip", "clipsoft", "selectivity", "midside", "msbias", "return", "lift", "liftmax", "liftstrength", "liftahead", "grain", "grainlevel", "flutter" };
+struct Factory { const char* name; float values[17]; };
 const Factory kFactory[] {
-    //                                         style  smooth  attack  release  clip  soft   sel  m/s  bias  return  lift  up to  strength  ahead
-    { "Default",                                { 0, 50.0f, 12.0f,  50.0f, 0.0f,  0.0f, 60.0f, 0, 0.0f,    1, 0, 6.0f, 50.0f, 3.0f } },
-    { "Held sounds: organ, strings, choir",     { 0, 80.0f, 20.0f, 300.0f, 0.0f,  0.0f, 60.0f, 0, 0.0f,    0, 0, 6.0f, 50.0f, 3.0f } },
-    { "Lone peaks: piano, percussion",          { 0, 50.0f,  8.0f,  30.0f, 0.0f,  0.0f, 60.0f, 0, 0.0f,    2, 0, 6.0f, 50.0f, 3.0f } },
-    { "Raise quiet passages",                   { 0, 50.0f, 12.0f,  50.0f, 0.0f,  0.0f, 60.0f, 0, 0.0f,    1, 1, 6.0f, 50.0f, 3.0f } },
-    { "Voice in the centre kept",               { 1, 50.0f, 12.0f,  50.0f, 0.0f,  0.0f, 60.0f, 1, -60.0f,  1, 0, 6.0f, 50.0f, 3.0f } },
-    { "Dense and loud",                         { 0,  0.0f,  8.0f,  30.0f, 0.0f,  0.0f, 60.0f, 0, 0.0f,    1, 0, 6.0f, 50.0f, 3.0f } },
+    //                                         style  smooth  attack  release  clip  soft   sel  m/s  bias  return  lift  up to  strength  ahead  grain  level  flutter
+    { "Default",                                { 0, 50.0f, 12.0f,  50.0f, 0.0f,  0.0f, 60.0f, 0, 0.0f,    1, 0, 6.0f, 50.0f, 3.0f, 0, 12.0f, 0 } },
+    { "Held sounds: organ, strings, choir",     { 0, 80.0f, 20.0f, 300.0f, 0.0f,  0.0f, 60.0f, 0, 0.0f,    0, 0, 6.0f, 50.0f, 3.0f, 0, 12.0f, 0 } },
+    { "Lone peaks: piano, percussion",          { 0, 50.0f,  8.0f,  30.0f, 0.0f,  0.0f, 60.0f, 0, 0.0f,    2, 0, 6.0f, 50.0f, 3.0f, 0, 12.0f, 0 } },
+    { "Raise quiet passages",                   { 0, 50.0f, 12.0f,  50.0f, 0.0f,  0.0f, 60.0f, 0, 0.0f,    1, 1, 6.0f, 50.0f, 3.0f, 0, 12.0f, 0 } },
+    { "Voice in the centre kept",               { 1, 50.0f, 12.0f,  50.0f, 0.0f,  0.0f, 60.0f, 1, -60.0f,  1, 0, 6.0f, 50.0f, 3.0f, 0, 12.0f, 0 } },
+    { "Grain of a vintage tape",                { 0, 50.0f, 12.0f,  50.0f, 0.0f,  0.0f, 60.0f, 0, 0.0f,    1, 0, 6.0f, 50.0f, 3.0f, 1, 12.0f, 0 } },
+    { "Grain of a modern tape",                 { 0, 50.0f, 12.0f,  50.0f, 0.0f,  0.0f, 60.0f, 0, 0.0f,    1, 0, 6.0f, 50.0f, 3.0f, 2, 21.0f, 0 } },
+    { "Dense and loud",                         { 0,  0.0f,  8.0f,  30.0f, 0.0f,  0.0f, 60.0f, 0, 0.0f,    1, 0, 6.0f, 50.0f, 3.0f, 0, 12.0f, 0 } },
 };
 }
 
@@ -412,7 +429,11 @@ void LimiterProcessor::loadPreset (const juce::File& f)
 {
     const auto xml = juce::parseXML (f);
     if (xml == nullptr || ! xml->hasTagName ("OreadesLimiterPreset")) return;
-    for (const auto* id : kCharacter) if (xml->hasAttribute (id)) setParameter (id, (float) xml->getDoubleAttribute (id));
+    for (const auto* id : kCharacter)   // what a preset from before does not know of goes back to its default: no tape
+    {
+        const auto* x = state.getParameter (id);
+        setParameter (id, (float) xml->getDoubleAttribute (id, x->convertFrom0to1 (x->getDefaultValue())));
+    }
 }
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new LimiterProcessor(); }

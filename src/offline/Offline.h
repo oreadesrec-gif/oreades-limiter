@@ -1,6 +1,7 @@
 #pragma once
 #include "../Loudness.h"
 #include "../Phase.h"
+#include "../Tape.h"
 #include "WavFile.h"
 #include <atomic>
 
@@ -14,6 +15,9 @@ struct Settings
     int style = 0;                                               // an Engine::Style: transparent, or selective, to which selectivity, returnStyle, midSide and protect belong
     double smoothness = 50.0;                                    // transparent: 0 to 100 %, how far under the masking threshold of the music what the limiter adds stays
     double attack = 12.0, release = 50.0;                        // transparent, ms: over how long the level comes down before a peak, and how fast it comes back
+    int grain = 0;                                               // a Tape::Machine ahead of the limiter, for its grain
+    double grainLevel = 12.0;                                    // how far over 320 nWb/m a peak at full scale is recorded, dB
+    bool flutter = false;                                        // and whether the tape drifts
     int phase = 0;                                               // a PhaseShape::Strength: the filter that rebuilds the peaks ahead of the limiter, found for each file
     double range = 0.0, rangeFromQuiet = 1.0, rangeTime = 6.0;   // loudness range wanted (0: as it is), share taken by raising the quiet, seconds a move takes
     double lift = 0.0, liftBelow = -28.0, liftStrength = 50.0, liftFloor = -55.0, liftTime = 6.0;   // raising the quiet passages: dB at most (0: off), LUFS under which it starts, % of the distance, LUFS under which the gain is only held, seconds a move takes
@@ -94,6 +98,7 @@ struct Result
     bool dithered = false;      // false: every sample is written as it was worked out, or as it was in the file
     double speed = 0.0;         // times real time
 
+    double onTape = -100.0;     // highest peak recorded, dB over 320 nWb/m, with a machine
     PhaseShape shape;           // the phase filter found for this file, flat if there is nothing to gain
     double pressing = 1.0;      // what is left over the ceiling once it is through, as a part of what there was
 

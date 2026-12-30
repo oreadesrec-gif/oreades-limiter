@@ -1,4 +1,5 @@
 // The plugin as a host sees it. With a path, also writes pictures of the window; with a second one, a WAV file, of the window at work on it.
+#include <complex>
 #include "../src/PluginEditor.h"
 #include <cstdio>
 
@@ -28,7 +29,7 @@ static void write (juce::Component& window, const juce::String& path)
 }
 
 /** The window at the end of a piece, in both styles. */
-static int portrait (const juce::String& path, const juce::File& piece, float gain, float clip)
+static int portrait (const juce::String& path, const juce::File& piece, float gain, float clip, float grain)
 {
     juce::WavAudioFormat wav;
     std::unique_ptr<juce::AudioFormatReader> in (wav.createReaderFor (piece.createInputStream().release(), true));
@@ -39,10 +40,11 @@ static int portrait (const juce::String& path, const juce::File& piece, float ga
     {
         LimiterProcessor p;
         juce::MidiBuffer midi;
-        for (const auto& [id, v] : { std::pair<const char*, float> { "style", (float) style }, { "gain", gain }, { "clip", clip } }) { auto* x = p.state.getParameter (id); x->setValueNotifyingHost (x->convertTo0to1 (v)); }
+        for (const auto& [id, v] : { std::pair<const char*, float> { "style", (float) style }, { "gain", gain }, { "clip", clip }, { "grain", grain } }) { auto* x = p.state.getParameter (id); x->setValueNotifyingHost (x->convertTo0to1 (v)); }
         p.setRateAndBufferSizeDetails (in->sampleRate, 512);
         p.prepareToPlay (in->sampleRate, 512);
         std::unique_ptr<juce::AudioProcessorEditor> window (p.createEditor());
+        if (grain > 0.0f) dynamic_cast<LimiterEditor*> (window.get())->showAdvanced (true);
         for (int i = 0, n = 0; i + 512 <= all.getNumSamples(); i += 512, ++n)
         {
             for (int c = 0; c < 2; ++c) b.copyFrom (c, 0, all, c, i, 512);
@@ -58,7 +60,7 @@ static int portrait (const juce::String& path, const juce::File& piece, float ga
 int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI gui;
-    if (argc > 2) return portrait (argv[1], juce::File::getCurrentWorkingDirectory().getChildFile (juce::String (argv[2])), argc > 3 ? (float) std::atof (argv[3]) : 5.0f, argc > 4 ? (float) std::atof (argv[4]) : 3.0f);
+    if (argc > 2) return portrait (argv[1], juce::File::getCurrentWorkingDirectory().getChildFile (juce::String (argv[2])), argc > 3 ? (float) std::atof (argv[3]) : 5.0f, argc > 4 ? (float) std::atof (argv[4]) : 3.0f, argc > 5 ? (float) std::atof (argv[5]) : 0.0f);
     LimiterProcessor p;
     const double rate = 48000;
     p.setRateAndBufferSizeDetails (rate, 512);
@@ -114,7 +116,7 @@ int main (int argc, char** argv)
             picture ("-advanced");
             const auto size = editor->getLocalBounds();
             editor->setMorning (false);
-            editor->setSize (980, 640 + 192);   // as small as it goes
+            editor->setSize (980, 640 + 246);   // as small as it goes
             picture ("-small");
             editor->showAdvanced (false);
             set ("lift", 0.0f); set ("clip", 0.0f);
@@ -427,6 +429,82 @@ int main (int argc, char** argv)
         juce::AudioProcessor::copyXmlToBinary (*xml, old);
         back.setStateInformation (old.getData(), (int) old.getSize());
         check (back.state.getRawParameterValue ("phase")->load() < 0.5f && ! back.phaseKnown (1) && back.getLatencySamples() == plain, "a session from before it opens without it, at its former latency");
+    }
+
+    {
+        // The grain: a tape ahead of the limiter, that is never on the original, adds its delay, and is saved.
+        LimiterProcessor x;
+        x.setRateAndBufferSizeDetails (rate, 512);
+        const auto put = [&] (const char* id, float v) { auto* y = x.state.getParameter (id); y->setValueNotifyingHost (y->convertTo0to1 (v)); };
+        x.prepareToPlay (rate, 512);
+        const int plain = x.getLatencySamples(), total = (int) rate * 3 / 512 * 512;
+        std::vector<float> in;
+        for (int i = 0; i < total; ++i) in.push_back (0.5f * (float) std::sin (juce::MathConstants<double>::twoPi * 1000.0 * i / rate));
+        const auto play = [&] (LimiterProcessor& y)
+        {
+            std::vector<float> out;
+            for (int i = 0; i < total; i += 512)
+            {
+                for (int c = 0; c < 2; ++c) b.copyFrom (c, 0, in.data() + i, 512);
+                y.processBlock (b, midi);
+                out.insert (out.end(), b.getReadPointer (0), b.getReadPointer (0) + 512);
+            }
+            return out;
+        };
+        const auto third = [&] (const std::vector<float>& y, double hz)
+        {
+            std::complex<double> sum;
+            const int from = (int) rate;
+            for (int i = from; i < from * 2; ++i) sum += (double) y[(size_t) i] * std::polar (1.0, -juce::MathConstants<double>::twoPi * hz * i / rate);
+            return 20.0 * std::log10 (2.0 * std::abs (sum) / rate + 1.0e-9);
+        };
+        const auto before = play (x);
+        put ("grain", 1.0f);
+        put ("grainlevel", 6.0f);
+        x.applyAhead();
+        const int latency = x.getLatencySamples();
+        const auto vintage = play (x);
+        const float hot = juce::Decibels::gainToDecibels (x.tape.takePeak());
+        std::printf ("      grain: %.1f ms more; third harmonic %.0f dB without, %.1f dB with; peaks on the tape %+.1f dB\n", 1000.0 * (latency - plain) / rate, third (before, 3000.0) - third (before, 1000.0), third (vintage, 3000.0) - third (vintage, 1000.0), hot);
+        check (latency == plain + x.tape.latency() && third (before, 3000.0) < -110.0 && std::abs (third (vintage, 3000.0) - third (vintage, 1000.0) + 34.0) < 1.0 && std::abs (hot) < 0.05f, "peaks at 320 nWb/m come out with the 2% of the vintage machine");
+        put ("phase", 1.0f);
+        x.applyAhead();
+        x.listen = LimiterProcessor::original;
+        const int both = x.getLatencySamples();
+        x.reset();
+        const auto dry = play (x);
+        long notDry = 0;
+        for (int i = 0; i + both < total; ++i) notDry += dry[(size_t) (i + both)] != in[(size_t) i];
+        check (both > latency && notDry == 0, "the original is the input, not the input once recorded");
+        x.listen = LimiterProcessor::master;
+        put ("phase", 0.0f);
+        put ("grain", 2.0f);
+        put ("flutter", 1.0f);
+        juce::MemoryBlock kept;
+        x.getStateInformation (kept);
+        LimiterProcessor back;
+        back.setRateAndBufferSizeDetails (rate, 512);
+        back.setStateInformation (kept.getData(), (int) kept.getSize());
+        back.prepareToPlay (rate, 512);
+        x.prepareToPlay (rate, 512);
+        check (back.getLatencySamples() == latency && play (back) == play (x), "machine, level and flutter are saved with the session, and sound the same once it is opened again");
+        auto xml = juce::AudioProcessor::getXmlFromBinary (kept.getData(), (int) kept.getSize());
+        for (const auto* id : { "grain", "grainlevel", "flutter" }) if (auto* e = xml->getChildByAttribute ("id", id)) xml->removeChildElement (e, true);
+        juce::MemoryBlock old;
+        juce::AudioProcessor::copyXmlToBinary (*xml, old);
+        back.setStateInformation (old.getData(), (int) old.getSize());
+        back.applyAhead();
+        check (back.state.getRawParameterValue ("grain")->load() < 0.5f && back.getLatencySamples() == plain, "a session from before it opens without it, at its former latency");
+        back.reset();
+        x.loadPreset (LimiterProcessor::presetNames().indexOf ("Grain of a vintage tape"));
+        check (x.state.getRawParameterValue ("grain")->load() == 1.0f && x.state.getRawParameterValue ("grainlevel")->load() == 12.0f, "there is a preset for it");
+        const auto former = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("oreades-former-preset.xml");
+        former.replaceWithText ("<OreadesLimiterPreset style=\"1.0\" clip=\"2.0\"/>");
+        x.loadPreset (former);
+        former.deleteFile();
+        check (x.state.getRawParameterValue ("grain")->load() == 0.0f && x.state.getRawParameterValue ("style")->load() == 1.0f && x.state.getRawParameterValue ("clip")->load() == 2.0f, "a preset from before it has none");
+        x.loadPreset (0);
+        check (x.state.getRawParameterValue ("grain")->load() == 0.0f, "and the default has none");
     }
 
     base.reset();
