@@ -24,7 +24,7 @@ void Masking::prepare (double sampleRate, int frameSize, int hop)
     eIm = eRe;
 
     edge.clear();
-    const double last = std::min (17000.0, 0.45 * sampleRate);
+    const double last = std::min (20000.0, 0.45 * sampleRate);
     for (double e = erb (40.0); ; e += 1.0)
     {
         const int bin = (int) std::ceil (std::min (erbToHz (e), last) * size / sampleRate);
@@ -50,13 +50,19 @@ void Masking::prepare (double sampleRate, int frameSize, int hop)
         return -0.6 * 3.64 * std::pow (k, -0.8) + 6.5 * std::exp (-0.6 * (k - 3.3) * (k - 3.3)) - 1.0e-3 * std::pow (k, 3.6);
     };
     spread.resize ((size_t) (count * count));
+    close.resize (spread.size());
+    high = count;
     for (int m = 0; m < count; ++m)
         for (int b = 0; b < count; ++b)
         {
             const double heard = hearing ((size_t) b) - hearing ((size_t) m);
             const double d = bark[(size_t) m] - bark[(size_t) b], offset = bark[(size_t) m] <= 12.0 ? 3.0 : 0.25 * bark[(size_t) m];
             spread[(size_t) (m * count + b)] = (float) std::pow (10.0, ((d < 0.0 ? 27.0 : -12.0) * d - offset + heard) / 10.0);
+            const double up = std::clamp ((0.5 * (edge[(size_t) m] + edge[(size_t) m + 1]) * sampleRate / size - 8000.0) / 4000.0, 0.0, 1.0);
+            if (up > 0.0) high = std::min (high, m);
+            close[(size_t) (m * count + b)] = (float) std::pow (10.0, ((d < 0.0 ? 27.0 : -12.0 - 15.0 * up) * d - offset + (1.0 - up) * heard) / 10.0);
         }
+    for (auto* way : { &spread, &close }) for (float& v : *way) if (v < 1.0e-25f) v = 0.0f;   // nothing to hear, and slow to reckon with
     for (size_t d = 2; d < leak.size(); ++d)
     {
         const double x = (double) d - 0.5;   // the note is up to half a bin away from its strongest bin
@@ -74,7 +80,7 @@ void Masking::prepare (Frame& f) const
     f.re.assign ((size_t) size, 0.0f);
     f.im = f.re;
     for (int c = 0; c < 2; ++c) f.power[(size_t) c].assign ((size_t) count, 0.0f);
-    f.threshold = f.power;
+    f.threshold = f.shade = f.power;
     f.known = false;
 }
 
@@ -131,10 +137,16 @@ void Masking::listen (const float* left, const float* right, Frame& f) noexcept
         }
         for (int m = 0; m < count; ++m)
         {
-            float sum = quiet[(size_t) m];
-            const float* row = spread.data() + (size_t) (m * count);
-            for (int b = 0; b < count; ++b) sum += row[b] * t[(size_t) b];
-            f.threshold[c][(size_t) m] = sum;
+            const auto from = [&] (const std::vector<float>& way)
+            {
+                const float* row = way.data() + (size_t) (m * count);
+                float sum = 0.0f;
+                for (int b = 0; b < count; ++b) sum += row[b] * t[(size_t) b];
+                return sum;
+            };
+            const float sum = from (spread);
+            f.threshold[c][(size_t) m] = sum + quiet[(size_t) m];
+            f.shade[c][(size_t) m] = m < high ? sum : from (close);
         }
     }
     trailing = true;

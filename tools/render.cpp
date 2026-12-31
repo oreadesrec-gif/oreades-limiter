@@ -425,7 +425,7 @@ void usage()
                  "  --ceiling -1        maximum true peak in dBTP (default -1)\n"
                  "  --style transparent transparent (default): peaks taken down by short pulses that the music hides, the level left alone;\n"
                  "                      selective: lowers only the bands that make the peak. The settings marked (selective) choose it\n"
-                 "  --smoothness 50     transparent style, from 0 (the level moves the least) to 100%% (what is added is the best hidden) (default 50)\n"
+                 "  --smoothness 25     transparent style, from 0 (the level moves the least) to 100%% (what is added is the best hidden) (default 25)\n"
                  "  --attack 12         transparent style, in ms: over how long the level comes down before a peak (2 to 20, default 12)\n"
                  "  --release-time 50   transparent style, in ms: how fast the level comes back after a peak (10 to 1000, default 50)\n"
                  "  --grain vintage     plays the file through a tape machine before the limiter, for its grain: off (default), vintage (a tube\n"

@@ -155,7 +155,7 @@ private:
     std::atomic<float> midSideBias { 0.0f };
     std::atomic<bool> midSide { false };
     std::atomic<int> style { transparent };
-    std::atomic<float> smoothness { 0.5f }, attack { 0.012f }, release_ { 0.05f };
+    std::atomic<float> smoothness { 0.25f }, attack { 0.012f }, release_ { 0.05f };
     std::atomic<int> returnStyle { ReleaseState::shortened };
     std::vector<float> outOriginal[2], outDriven[2], outWhole, outPart, outClipped;
     std::array<std::atomic<float>, kParts> bandMeter {};

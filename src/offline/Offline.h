@@ -13,7 +13,7 @@ struct Settings
 {
     double gain = 0.0, ceiling = -1.0, selectivity = 60.0, clip = 0.0, softness = 0.0, protect = 0.0, shortCrest = 1.0, longCrest = 3.5;
     int style = 0;                                               // an Engine::Style: transparent, or selective, to which selectivity, returnStyle, midSide and protect belong
-    double smoothness = 50.0;                                    // transparent: 0 to 100 %, how far under the masking threshold of the music what the limiter adds stays
+    double smoothness = 25.0;                                    // transparent: 0 to 100 %, how far under the masking threshold of the music what the limiter adds stays
     double attack = 12.0, release = 50.0;                        // transparent, ms: over how long the level comes down before a peak, and how fast it comes back
     int grain = 0;                                               // a Tape::Machine ahead of the limiter, for its grain
     double grainLevel = 12.0;                                    // how far over 320 nWb/m a peak at full scale is recorded, dB

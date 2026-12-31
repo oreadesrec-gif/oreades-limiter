@@ -306,7 +306,7 @@ int main (int argc, char** argv)
         std::printf ("      from before: style %.0f, smoothness %.0f, gain %.1f\n", value (old, "style"), value (old, "smooth"), value (old, "gain"));
         check (same, "the style, the attack and the release are saved with the session");
         check (std::abs (value (old, "attack") - 12.0f) < 0.01f && std::abs (value (old, "release") - 50.0f) < 0.5f, "a session from before them takes the usual attack and release");
-        check (value (old, "style") < 0.5f && std::abs (value (old, "smooth") - 50.0f) < 0.01f && std::abs (value (old, "gain") - 7.0f) < 0.01f, "a session from before the styles opens in the transparent one, with its gain");
+        check (value (old, "style") < 0.5f && std::abs (value (old, "smooth") - 25.0f) < 0.01f && std::abs (value (old, "gain") - 7.0f) < 0.01f, "a session from before the styles opens in the transparent one, with its gain");
     }
     {
         // The ride, in real time: loud, quiet, loud. The quiet is raised, the loud is not, the latency is told.

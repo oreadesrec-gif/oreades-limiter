@@ -48,7 +48,7 @@ Le soleil ou la lune, en haut à droite, passe de la lumière du matin à celle 
 | **Ceiling** | Plafond. Crête vraie maximale, de -6 à 0 dBTP |
 | **Release** (Selective) | Retour du gain. **Short** (par défaut) : après une crête brève et isolée, le gain remonte en quelques millisecondes. **Fitted** : la réduction s'arrête avec la crête, le gain remonte comme il est descendu. **Steady** : le gain est tenu aussi longtemps que le son est tenu, pour ne pas respirer avec les battements d'un accord (orgue, cordes, chœur). C'est le plus stable et le moins fort |
 | **Transparent / Selective** | Le style. **Transparent** (par défaut) : chaque crête est rabotée par une impulsion courte, sculptée pour se cacher sous la musique, et le niveau bouge le moins possible. Là où la musique cache trop peu, un gain lisse prend une part du travail ; **Attack** et **Release** sont ses temps. **Selective** : seules les bandes qui font la crête baissent ; le reste garde son niveau, et l'équilibre entre les fréquences bouge avec les crêtes. **Selectivity** et **Mid/Side** n'agissent que dans ce style, qui a son propre **Release** |
-| **Smoothness** | Dans le style Transparent, distance entre ce que le limiteur ajoute et ce que l'oreille pourrait entendre derrière la musique. 0 % : 3 dB dessous, le niveau bouge le moins. 100 % : 15 dB dessous, et le niveau bouge davantage |
+| **Smoothness** | Dans le style Transparent, 25 % par défaut (50 % jusqu'à la 0.22 ; les sessions enregistrées gardent leur réglage) : distance entre ce que le limiteur ajoute et ce que l'oreille pourrait entendre derrière la musique. 0 % : 3 dB dessous, le niveau bouge le moins. 100 % : 15 dB dessous, et le niveau bouge davantage |
 | **Attack** | Dans le style Transparent, de 2 à 20 ms, 12 par défaut : le temps que met le niveau à descendre avant une crête, pour la part du travail que les impulsions lui laissent. Court : le niveau bouge moins longtemps, mais les graves et les accords tenus y perdent en pureté. Long : le mouvement est plus lisse |
 | **Release** (Transparent) | De 10 à 1000 ms, 50 par défaut : la vitesse à laquelle le niveau remonte après une crête. Court : la sonie reste, le niveau bouge plus souvent. Long : il bouge moins souvent et reste baissé plus longtemps |
 | **Grain** | **Off** (par défaut) : pas de bande. **Vintage** et **Modern** : la musique passe par une machine à bande avant le limiteur, pour sa couleur (voir plus bas). Ce n'est pas transparent, et ce n'est pas fait pour l'être. L'allumer ou l'éteindre change la latence : à faire à l'arrêt |
@@ -77,7 +77,7 @@ Avec 3 secondes d'avance, le gain descend en 2 secondes environ, et remonte de 1
 
 ### Style Transparent
 
-1. À chaque instant, le limiteur calcule ce que la musique masque, bande par bande, et en tire la forme d'une impulsion de 10 ms : forte là où l'oreille est occupée, presque nulle là où on l'entendrait.
+1. À chaque instant, le limiteur calcule ce que la musique masque, bande par bande, et en tire la forme d'une impulsion de 10 ms : forte là où l'oreille est occupée, presque nulle là où on l'entendrait. Au-dessus de 8 kHz, l'oreille entend de moins en moins et laisserait passer trop : la forme y suit la musique elle-même.
 2. Chaque crête vraie au-dessus du plafond perd une impulsion de cette forme. Leurs hauteurs sont cherchées ensemble, crête par crête et en plusieurs passes, pour que la somme touche juste le plafond. L'idée vient de l'écrêtage perceptif de Defraene et al.
 3. Cinq façons sont calculées côte à côte : les impulsions seules ; les impulsions après 25, 50 ou 75 % d'une réduction lisse du niveau, dont **Attack** et **Release** sont les temps ; cette réduction seule. Chacune tient le plafond, et le mélange de deux aussi.
 4. Toutes les 10 ms environ, ce que chacune ajoute est comparé à ce que la musique masque, deux fois : sur 43 ms, la finesse avec laquelle l'oreille sépare les notes, et sur 5 ms, celle avec laquelle elle sépare les instants. Une impulsion cachée dans un accord peut encore s'entendre juste avant l'attaque qui l'a demandée. La première qui reste dessous, avec la marge donnée par **Smoothness**, est prise. Une note tenue seule ne cache rien : elle reçoit la réduction lisse seule, et reste pure. **Release** est tenu 20 ms au moins avant de commencer : l'écart entre deux crêtes d'un son grave.
@@ -231,6 +231,31 @@ Retour après une crête isolée : une attaque d'une demi-milliseconde, 3 dB au-
 
 Pour comparaison, un creux de gain large bande ajusté à la crête avec 0,3 ms de marge, comme le décrit le manuel de Peak Tamer (simulé, pas leur logiciel) : 0,7 ms, rien au-delà. Le même creux sur une note grave tenue avec un aigu dessus laisse des résidus à -5 dB autour de l'aigu ; le limiteur, -111 dB, quel que soit le retour choisi. Toutes les mesures de distorsion de cette page sont identiques dans les trois cas.
 
+### Face à d'autres limiteurs, sur 36 enregistrements
+
+36 enregistrements libres de droits : orchestre, quatuor, piano (dont des prises de micros jamais masterisées), orgue, chœur, voix, percussions, jazz en concert. Dans chacun, le passage de 10 secondes le plus chargé et un autre plus léger, 71 en tout. Chaque limiteur rend le même passage plus fort de 3 LU, avec les crêtes vraies à -1 dBTP au plus ; le gain est cherché pour chacun. Les cinq autres sont des limiteurs libres, chacun au meilleur des deux à cinq réglages essayés sur huit passages. Les limiteurs du commerce n'ont pas été mesurés.
+
+Trois modèles d'audition indépendants jugent, avec les mesures de ce projet. Moyennes :
+
+| +3 LU, 71 passages | Oreades 0.23 | Oreades 0.22 | LSP | x42 dpl | FFmpeg | Calf | ZaMaximX2 |
+|---|---|---|---|---|---|---|---|
+| Gain nécessaire | 3,8 dB | 4,4 dB | 4,2 dB | 4,4 dB | 4,7 dB | 5,1 dB | 7,3 dB |
+| Variation du niveau | 0,50 dB | 0,70 dB | 0,57 dB | 0,72 dB | 0,89 dB | 1,06 dB | 1,40 dB |
+| Écart perçu selon Zimtohrli (x 1000, bas est mieux) | 0,24 | 0,46 | 0,54 | 0,56 | 0,73 | 0,88 | 1,26 |
+| ViSQOL (haut est mieux, 4,73 pour deux sons identiques) | 4,66 | 4,54 | 4,65 | 4,63 | 4,60 | 4,56 | 4,51 |
+| HAAQI (haut est mieux, 36 passages) | 0,957 | 0,960 | 0,926 | 0,947 | 0,951 | 0,952 | 0,952 |
+| Bruit ajouté sur 43 ms, sous ce que la musique masque | -17 dB | -18 dB | -10 dB | -11 dB | -15 dB | -16 dB | -14 dB |
+| Bruit ajouté sur 5 ms | -26 dB | -25 dB | -25 dB | -27 dB | -31 dB | -33 dB | -31 dB |
+| Changement de timbre | 0,24 dB | 0,18 dB | 0,60 dB | 0,37 dB | 0,22 dB | 0,15 dB | 0,10 dB |
+
+Premier selon Zimtohrli sur 49 passages sur 71, selon ViSQOL sur 40 sur 71, selon HAAQI sur 21 sur 36. LSP est le plus proche, et premier sur 19 et 29 passages pour les deux premiers. Les limiteurs qui ne font que baisser le niveau ajoutent moins de bruit sur 5 ms, et le bougent plus.
+
+À +5 LU, sur les 36 passages les plus chargés, l'avance se réduit : LSP fait jeu égal (premier selon ViSQOL sur 15 passages, Oreades sur 12), et sur 21 passages au moins un des limiteurs n'atteint plus cette sonie.
+
+Cette comparaison a montré deux défauts de la 0.22, corrigés dans la 0.23. Au-dessus de 14 kHz, ses impulsions mettaient plus que ce que la musique y avait, jusqu'à 36 dB de plus vers 19 kHz dans un passage de Tchaïkovski, à un niveau que l'oreille n'entend sans doute pas ; elles sont maintenant 11 dB au-dessous au même endroit. Et **Smoothness** à 50 % faisait bouger le niveau plus qu'il ne fallait : 25 % est le nouveau départ.
+
+Ce sont des modèles, pas une écoute.
+
 ### Sur de la vraie musique
 
 Extraits de 25 secondes d'enregistrements du domaine public (Musopen : Haydn, Beethoven, Grieg, Bach au piano) et d'une basse-batterie, 4 dB au-dessus du plafond. Audibilité de ce qui est retiré, comparé à ce que la musique masque (rapport bruit sur masque moyen ; plus bas est mieux), à sonie égale à 0,2 LU près :
@@ -326,7 +351,7 @@ Plusieurs fichiers forment un album, dans l'ordre de leurs noms. Tous reçoivent
 
 ## Rendre un fichier
 
-    oreades-render file.wav --gain 4 --ceiling -1 --smoothness 50
+    oreades-render file.wav --gain 4 --ceiling -1 --smoothness 25
     oreades-render file.wav --gain 4 --ceiling -1 --selectivity 60 --clip 2 --softness 50 --mid-side --protect 60
 
 `--style transparent` (par défaut) ou `selective` choisit le style ; `--attack 12` et `--release-time 50` sont les temps du style Transparent, en millisecondes ; `--selectivity`, `--release`, `--mid-side` et `--protect` choisissent Selective d'eux-mêmes. `--release steady`, `short` ou `fitted` choisit le retour. `--short-peak 1 --long-peak 3.5` change les deux durées de l'écrêteur du style Selective, en millisecondes, pour les essayer à l'oreille.

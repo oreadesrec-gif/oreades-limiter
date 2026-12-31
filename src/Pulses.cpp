@@ -52,7 +52,7 @@ void Pulses::prepare (double sampleRate, int room)
     closely.prepare (sampleRate, brief, brief / 2);
     for (auto& f : moments) closely.prepare (f);
 
-    // the pulses: a spectrum taken from the threshold, which stops under 21.5 kHz
+    // the pulses: a spectrum taken from the threshold, or from the music itself in the last octave, which stops under 21.5 kHz
     const int bins = size * fine;
     shaper = std::make_unique<Fft> (bins);
     shaperRe.assign ((size_t) bins, 0.0f);
@@ -149,7 +149,7 @@ void Pulses::sculptPulses() noexcept
         float log[64], highest = -1.0e9f;
         for (int b = 0; b < bands; ++b)
         {
-            log[b] = std::log (f.threshold[c][(size_t) b] / (float) masking.width (b));
+            log[b] = std::log (f.shade[c][(size_t) b] / (float) masking.width (b) + 1.0e-20f);
             highest = std::max (highest, log[b]);
         }
         for (int b = 0; b < bands; ++b) log[b] = std::max (log[b] - highest, -20.7f);

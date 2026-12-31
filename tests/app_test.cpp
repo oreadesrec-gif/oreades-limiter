@@ -368,7 +368,7 @@ int main (int argc, char** argv)
         waitFor();
         check (again.size() == 2 && again.item (1).file == second && again.hasUnsavedChanges(), "a file that has changed since is noticed");
         const auto text = project.loadFileAsString();
-        project.replaceWithText (text.replace ("style=\"0\"", "style=\"1\"").replace ("smoothness=\"50.0\"", "smoothness=\"30.0\"").replace ("attackMs=\"12.0\"", "attackMs=\"5.0\"").replace ("releaseMs=\"50.0\"", "releaseMs=\"250.0\"").replace ("phase=\"0\"", "phase=\"2\"")
+        project.replaceWithText (text.replace ("style=\"0\"", "style=\"1\"").replace ("smoothness=\"25.0\"", "smoothness=\"30.0\"").replace ("attackMs=\"12.0\"", "attackMs=\"5.0\"").replace ("releaseMs=\"50.0\"", "releaseMs=\"250.0\"").replace ("phase=\"0\"", "phase=\"2\"")
                                       .replace ("grain=\"0\"", "grain=\"1\"").replace ("grainLevel=\"12.0\"", "grainLevel=\"18.0\"").replace ("flutter=\"0\"", "flutter=\"1\""));
         again.openProject (project);
         waitFor();
@@ -376,11 +376,11 @@ int main (int argc, char** argv)
                          && again.settings().grain == 1 && again.settings().grainLevel == 18.0 && again.settings().flutter;
         again.setSize (argc > 1 ? 1240 : 1320, argc > 1 ? 820 : 900);
         if (argc > 1) { juce::File f (juce::File::getCurrentWorkingDirectory().getChildFile (juce::String (argv[1]) + "-selective.png")); f.deleteFile(); juce::FileOutputStream s (f); juce::PNGImageFormat().writeImageToStream (again.createComponentSnapshot (again.getLocalBounds(), true, 1.5f), s); }
-        project.replaceWithText (text.replace ("style=\"0\" ", "").replace ("smoothness=\"50.0\" ", "").replace ("attackMs=\"12.0\" ", "").replace ("releaseMs=\"50.0\" ", "").replace ("phase=\"0\" ", "")
+        project.replaceWithText (text.replace ("style=\"0\" ", "").replace ("smoothness=\"25.0\" ", "").replace ("attackMs=\"12.0\" ", "").replace ("releaseMs=\"50.0\" ", "").replace ("phase=\"0\" ", "")
                                       .replace ("grain=\"0\" ", "").replace ("grainLevel=\"12.0\" ", "").replace ("flutter=\"0\" ", ""));
         again.openProject (project);
         waitFor();
-        check (chosen && again.settings().style == 0 && again.settings().smoothness == 50.0 && again.settings().attack == 12.0 && again.settings().release == 50.0 && again.settings().phase == 0
+        check (chosen && again.settings().style == 0 && again.settings().smoothness == 25.0 && again.settings().attack == 12.0 && again.settings().release == 50.0 && again.settings().phase == 0
                && again.settings().grain == 0 && again.settings().grainLevel == 12.0 && ! again.settings().flutter, "the style and the grain are kept in the project, and one from before opens in the transparent style, without a tape");
         project.replaceWithText ("not a project");
         check (! again.openProject (project) && again.size() == 2, "a damaged project is refused, and the work in progress stays");

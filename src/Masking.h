@@ -21,6 +21,7 @@ public:
     {
         std::vector<float> re, im;
         std::array<std::vector<float>, 2> power, threshold;
+        std::array<std::vector<float>, 2> shade;      // the threshold there would be for an ear that hears the highest notes as well as the others: it follows the music down, where the ear gives up
         bool known = false;
     };
 
@@ -46,9 +47,9 @@ private:
     static constexpr int kLowBins = 14;                   // 330 Hz: up to there a band is a bin or two
     void transform (const float* left, const float* right, std::vector<float>& re, std::vector<float>& im) noexcept;
 
-    int size = 2048, count = 0;
+    int size = 2048, count = 0, high = 0;                 // high: the first band where the shade is not the threshold
     std::unique_ptr<Fft> fft;
-    std::vector<float> window, eRe, eIm, quiet, spread;   // spread: [masked][masker], offset included
+    std::vector<float> window, eRe, eIm, quiet, spread, close;   // spread: [masked][masker], offset included. close: the same for the shade
     std::vector<int> edge;
     std::vector<double> places;
     std::array<std::vector<float>, 2> trail;

@@ -1041,7 +1041,7 @@ FileComponent::FileComponent (bool withAudio) : audioWanted (withAudio)
     clip.setRange (0.0, 6.0, 0.1);
     fine (ceiling, -6.0, 0.0, -1.0, 104, "", [] (double v) { return number ((float) v) + " dBTP"; });
     ceiling.setRange (-6.0, 0.0, 0.1);
-    fine (smoothness, 0.0, 100.0, 50.0, 48, "How far what the limiter adds stays under what the ear can hear behind the music. 0%: just under it, the level moves the least. 100%: far under it, and the level moves more.",
+    fine (smoothness, 0.0, 100.0, 25.0, 48, "How far what the limiter adds stays under what the ear can hear behind the music. 0%: just under it, the level moves the least. 100%: far under it, and the level moves more.",
           [] (double v) { return juce::String (juce::roundToInt (v)) + "%"; });
     fine (attack, 2.0, 20.0, 12.0, 104, "Over how long the level comes down before a peak, in the part of the work the pulses leave to it. Short: the level moves less. Long: it moves more smoothly.",
           [] (double v) { return "attack " + juce::String (juce::roundToInt (v)) + " ms"; });

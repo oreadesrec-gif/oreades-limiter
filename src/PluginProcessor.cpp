@@ -38,7 +38,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout makeParameters()
     layout.add (std::make_unique<Float> (juce::ParameterID { "gain", 1 }, "Gain", juce::NormalisableRange<float> (0.0f, 18.0f, 0.1f), 0.0f, dB));
     layout.add (std::make_unique<Float> (juce::ParameterID { "ceiling", 1 }, "Ceiling", juce::NormalisableRange<float> (-6.0f, 0.0f, 0.1f), -1.0f, dB));
     layout.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { "style", 1 }, "Style", juce::StringArray { "Transparent", "Selective" }, 0));
-    layout.add (std::make_unique<Float> (juce::ParameterID { "smooth", 1 }, "Smoothness", juce::NormalisableRange<float> (0.0f, 100.0f, 1.0f), 50.0f, percent));
+    layout.add (std::make_unique<Float> (juce::ParameterID { "smooth", 1 }, "Smoothness", juce::NormalisableRange<float> (0.0f, 100.0f, 1.0f), 25.0f, percent));
     layout.add (std::make_unique<Float> (juce::ParameterID { "attack", 1 }, "Attack", juce::NormalisableRange<float> (2.0f, 20.0f, 1.0f), 12.0f, milliseconds));
     layout.add (std::make_unique<Float> (juce::ParameterID { "release", 1 }, "Release", returning, 50.0f, milliseconds));
     layout.add (std::make_unique<Float> (juce::ParameterID { "selectivity", 1 }, "Selectivity", juce::NormalisableRange<float> (0.0f, 100.0f, 1.0f), 60.0f, percent));
@@ -379,13 +379,13 @@ const char* const kCharacter[] { "style", "smooth", "attack", "release", "clip",
 struct Factory { const char* name; float values[17]; };
 const Factory kFactory[] {
     //                                         style  smooth  attack  release  clip  soft   sel  m/s  bias  return  lift  up to  strength  ahead  grain  level  flutter
-    { "Default",                                { 0, 50.0f, 12.0f,  50.0f, 0.0f,  0.0f, 60.0f, 0, 0.0f,    1, 0, 6.0f, 50.0f, 3.0f, 0, 12.0f, 0 } },
-    { "Held sounds: organ, strings, choir",     { 0, 80.0f, 20.0f, 300.0f, 0.0f,  0.0f, 60.0f, 0, 0.0f,    0, 0, 6.0f, 50.0f, 3.0f, 0, 12.0f, 0 } },
-    { "Lone peaks: piano, percussion",          { 0, 50.0f,  8.0f,  30.0f, 0.0f,  0.0f, 60.0f, 0, 0.0f,    2, 0, 6.0f, 50.0f, 3.0f, 0, 12.0f, 0 } },
-    { "Raise quiet passages",                   { 0, 50.0f, 12.0f,  50.0f, 0.0f,  0.0f, 60.0f, 0, 0.0f,    1, 1, 6.0f, 50.0f, 3.0f, 0, 12.0f, 0 } },
-    { "Voice in the centre kept",               { 1, 50.0f, 12.0f,  50.0f, 0.0f,  0.0f, 60.0f, 1, -60.0f,  1, 0, 6.0f, 50.0f, 3.0f, 0, 12.0f, 0 } },
-    { "Grain of a vintage tape",                { 0, 50.0f, 12.0f,  50.0f, 0.0f,  0.0f, 60.0f, 0, 0.0f,    1, 0, 6.0f, 50.0f, 3.0f, 1, 12.0f, 0 } },
-    { "Grain of a modern tape",                 { 0, 50.0f, 12.0f,  50.0f, 0.0f,  0.0f, 60.0f, 0, 0.0f,    1, 0, 6.0f, 50.0f, 3.0f, 2, 21.0f, 0 } },
+    { "Default",                                { 0, 25.0f, 12.0f,  50.0f, 0.0f,  0.0f, 60.0f, 0, 0.0f,    1, 0, 6.0f, 50.0f, 3.0f, 0, 12.0f, 0 } },
+    { "Held sounds: organ, strings, choir",     { 0, 25.0f, 20.0f, 300.0f, 0.0f,  0.0f, 60.0f, 0, 0.0f,    0, 0, 6.0f, 50.0f, 3.0f, 0, 12.0f, 0 } },
+    { "Lone peaks: piano, percussion",          { 0, 25.0f,  8.0f,  30.0f, 0.0f,  0.0f, 60.0f, 0, 0.0f,    2, 0, 6.0f, 50.0f, 3.0f, 0, 12.0f, 0 } },
+    { "Raise quiet passages",                   { 0, 25.0f, 12.0f,  50.0f, 0.0f,  0.0f, 60.0f, 0, 0.0f,    1, 1, 6.0f, 50.0f, 3.0f, 0, 12.0f, 0 } },
+    { "Voice in the centre kept",               { 1, 25.0f, 12.0f,  50.0f, 0.0f,  0.0f, 60.0f, 1, -60.0f,  1, 0, 6.0f, 50.0f, 3.0f, 0, 12.0f, 0 } },
+    { "Grain of a vintage tape",                { 0, 25.0f, 12.0f,  50.0f, 0.0f,  0.0f, 60.0f, 0, 0.0f,    1, 0, 6.0f, 50.0f, 3.0f, 1, 12.0f, 0 } },
+    { "Grain of a modern tape",                 { 0, 25.0f, 12.0f,  50.0f, 0.0f,  0.0f, 60.0f, 0, 0.0f,    1, 0, 6.0f, 50.0f, 3.0f, 2, 21.0f, 0 } },
     { "Dense and loud",                         { 0,  0.0f,  8.0f,  30.0f, 0.0f,  0.0f, 60.0f, 0, 0.0f,    1, 0, 6.0f, 50.0f, 3.0f, 0, 12.0f, 0 } },
 };
 }
